@@ -176,23 +176,27 @@
 
   <div id="backupOptionModal" class="modal hidden">
     <div class="box">
-      <h3 style="margin-bottom:14px;text-align:center">Backup</h3>
+      <h3 style="margin-bottom:14px;text-align:center">Backup &amp; Restore</h3>
       <div class="compact-actions">
-        <button class="btn secondary" onclick="exportToFile()">File JSON</button>
-        <button class="btn secondary" onclick="copyToClipboard()">Salin</button>
-        <button class="btn secondary" onclick="showImportModal()">Import</button>
-        <button class="btn secondary" onclick="closeBackupModal()">Tutup</button>
+        <button class="btn secondary" type="button" onclick="exportToFile()">Export File JSON</button>
+        <button class="btn secondary" type="button" onclick="copyToClipboard()">Salin JSON</button>
+        <button class="btn" type="button" onclick="showImportModal()">Restore / Import</button>
+        <button class="btn secondary" type="button" onclick="closeBackupModal()">Tutup</button>
       </div>
     </div>
   </div>
 
   <div id="importModal" class="modal hidden">
     <div class="box">
-      <h3 style="margin-bottom:14px;text-align:center">Import JSON</h3>
-      <textarea id="importDataText" rows="7" placeholder="Tempel data JSON di sini..."></textarea>
+      <h3 style="margin-bottom:6px;text-align:center">Restore Data (JSON / XLSX)</h3>
+      <p class="small" style="text-align:center;margin-bottom:12px">Pilih file backup <code>.json</code> atau file laporan Excel <code>.xlsx</code> / <code>.xls</code>. Data yang ada dipulihkan tanpa menduplikasi data Server Lock.</p>
+      <input type="file" id="importJsonFile" accept=".json,.xlsx,.xls,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" style="display:none" onchange="handleImportBackupFile(event)">
+      <button class="btn secondary" type="button" onclick="$('importJsonFile').click()" style="margin-bottom:10px">Pilih File Backup (.json / .xlsx)</button>
+      <div id="importXlsxStatus" class="small hidden" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#eff6ff;color:#1d4ed8;font-weight:700"></div>
+      <textarea id="importDataText" rows="5" placeholder="Atau tempel data JSON backup di sini..."></textarea>
       <div class="row" style="margin-top:16px">
-        <button class="btn secondary" onclick="closeCashDrawerAuditModal()">Tutup</button>
-        <button class="btn" onclick="saveCashDrawerAudit()">Simpan Hasil Cek</button>
+        <button class="btn secondary" type="button" onclick="closeImportModal()">Tutup</button>
+        <button class="btn" type="button" onclick="importFromText()">Restore Sekarang</button>
       </div>
     </div>
   </div>
@@ -631,6 +635,7 @@
           <small>Finance &amp; Zakat</small>
         </div>
         <div class="top-actions">
+          <button class="refresh-btn" type="button" onclick="openBackupModal()">Backup</button>
           <button id="kasRefreshBtn" class="refresh-btn" type="button" onclick="refreshKasApp()">Refresh</button>
           <div id="statusBadge" class="pill"><span id="statusText">Aman</span></div>
         </div>
@@ -1030,16 +1035,30 @@
         <div class="small" style="margin-top:6px;color:var(--blue);font-weight:700;text-align:center">Isi laporan XLS: ringkasan total, rekap harian, semua transaksi, pendapatan, pengeluaran, cash out, dan zakat.</div>
       </div>
 
+      <div class="card" style="margin-bottom:10px;border-color:#bfdbfe;background:#f8fbff">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
+          <div>
+            <b style="color:var(--blue);font-size:14.3px;font-weight:800">Backup &amp; Restore Data</b>
+            <div class="small" style="margin-top:3px">Unduh file backup JSON atau pulihkan kembali dari file backup JSON / Excel (.xlsx).</div>
+          </div>
+          <span class="pill">JSON / XLSX</span>
+        </div>
+        <div class="grid2" style="margin-bottom:0">
+          <button class="btn secondary" type="button" onclick="exportToFile()">Export JSON</button>
+          <button class="btn" type="button" onclick="showImportModal()">Restore JSON / XLSX</button>
+        </div>
+      </div>
+
       <div class="card danger-card" style="margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
           <div>
             <b style="color:var(--red);font-size:14.3px;font-weight:800">Hapus Semua Data Full</b>
-            <div class="small" style="margin-top:3px">Hapus semua transaksi manual, sync/LOCK, cash out, ops, zakat, piutang, dan audit cash fisik.</div>
+            <div class="small" style="margin-top:3px">Hapus semua transaksi manual, sync/LOCK, cash out, ops, zakat, dan audit cash fisik.</div>
           </div>
           <span class="lock-badge" style="background:var(--red-light);color:var(--red);border-color:#ffd7d0">PIN</span>
         </div>
         <button class="btn red" onclick="requestFullReset()">Hapus Semua Data Full</button>
-        <div class="small" style="margin-top:6px;color:var(--red);font-weight:700">Tabel yang TIDAK dihapus: auto_debit_settings & expense_categories (Aman).</div>
+        <div class="small" style="margin-top:6px;color:var(--red);font-weight:700">Yang TIDAK dihapus: auto_debit_settings, expense_categories, serta Hutang Uang &amp; Buku Piutang yang BELUM LUNAS (yang sudah lunas ikut dibersihkan).</div>
       </div>
 
       <div class="card">
@@ -1236,6 +1255,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=ppob-backup-20261130_01"></script>
+<script src="assets/js/app.js?v=ppob-backup-20261130_05"></script>
 </body>
 </html>

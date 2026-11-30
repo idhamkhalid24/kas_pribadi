@@ -849,11 +849,10 @@ function isOnOrBeforeZakatCutoff(date){const d=String(date||'').slice(0,10);retu
 function getZakatBasisLabel(){return `s.d ${getZakatCutoffDate()} (H-1 / data final)`}
 function getTotalProfit(){
   // Basis zakat dibuat FINAL sampai H-1 agar tidak berubah saat ada transaksi baru hari ini.
-  // Yang dihitung hanya pemasukan manual + SERVER LOCK yang sudah masuk Supabase sampai kemarin.
-  // Server Pusat hari ini sengaja TIDAK dihitung; sync dulu besok, baru masuk zakat berikutnya.
+  // Yang dihitung hanya pemasukan manual + SERVER LOCK sampai kemarin (pelunasan piutang tidak dihitung laba baru).
   let totalIncome=0;
   (transactions||[]).forEach(t=>{
-    if(t&&t.type==='income'&&isOnOrBeforeZakatCutoff(t.date))totalIncome+=Number(t.amount||0);
+    if(t&&t.type==='income'&&!isPiutangPaymentTx(t)&&isOnOrBeforeZakatCutoff(t.date))totalIncome+=Number(t.amount||0);
   });
   return roundRp(totalIncome*.2);
 }
@@ -1656,14 +1655,37 @@ async function deleteTransactionFromDB(id){
   const{error}=await supabaseClient.from(table).delete().eq('owner_id',OWNER_ID).eq('id',id);
   if(error)throw error;
 }
+async function cleanupSettledDebtAndReceivables(){
+  if(!supabaseClient)return;
+  // 1. Bersihkan transaksi Hutang Uang untuk pihak yang saldonya sudah LUNAS (active <= 0)
+  const summary=getDebtSummary(transactions);
+  const activePersons=new Set((summary.persons||[]).filter(p=>p.active>0).map(p=>String(p.name||'').trim().toLowerCase()));
+  const settledIds=(transactions||[]).filter(t=>{
+    if(!isDebtTx(t))return false;
+    const raw=cleanDebtDesc(t.description||'').split(' - ')[0].trim()||'Lainnya';
+    return !activePersons.has(raw.toLowerCase());
+  }).map(t=>Number(t.id)).filter(n=>Number.isFinite(n)&&n>0);
+  for(let i=0;i<settledIds.length;i+=200){
+    const {error}=await supabaseClient.from('transactions').delete().eq('owner_id',OWNER_ID).in('id',settledIds.slice(i,i+200));
+    if(error)console.warn('Hapus hutang lunas info:',error);
+  }
+  const settledSet=new Set(settledIds);
+  transactions=(transactions||[]).filter(t=>!settledSet.has(Number(t.id)));
+  // 2. Bersihkan Buku Piutang yang sudah LUNAS (status === 'paid'), pertahankan yang belum lunas
+  try{
+    const {error}=await supabaseClient.from('receivables').delete().eq('owner_id',OWNER_ID).eq('status','paid');
+    if(error)console.warn('Hapus piutang lunas info:',error);
+  }catch(e){}
+}
 async function clearManualTransactions(){
-  const manualRows=transactions.filter(t=>!isFirebaseUploaded(t)&&!isAutoQrisCashOut(t));
+  const manualRows=transactions.filter(t=>!isFirebaseUploaded(t)&&!isAutoQrisCashOut(t)&&!isDebtTx(t));
   for(const t of manualRows){
     const isManualIncome = (t.type === 'income' && !isFirebaseUploaded(t) && !t.__firebasePreview && !isCashDrawerAdjustmentTx(t));
     const table = isManualIncome ? 'manual_incomes' : 'transactions';
     const{error}=await supabaseClient.from(table).delete().eq('owner_id',OWNER_ID).eq('id',t.id);
     if(error)throw error;
   }
+  await cleanupSettledDebtAndReceivables();
 }
 async function clearAllTransactions(){
   // Reset FULL: hapus semua transaksi Server Pusat, termasuk data Server Pusat sync/LOCK, cash out, dan ops.
@@ -1672,10 +1694,11 @@ async function clearAllTransactions(){
 async function clearFullSupabaseData(){
   if(!supabaseClient)throw new Error('Supabase belum aktif');
 
-  // TABEL YANG DILINDUNGI & TIDAK BOLEH DIHAPUS:
+  // TABEL YANG DILINDUNGI & TIDAK BOLEH DIHAPUS PENUH:
   const PROTECTED_TABLES = new Set([
     'auto_debit_settings',
-    'expense_categories'
+    'expense_categories',
+    'receivables'
   ]);
 
   // TABEL OPERASIONAL YANG DIKOSONGKAN SAAT FULL RESET:
@@ -1684,7 +1707,6 @@ async function clearFullSupabaseData(){
     'manual_incomes',
     'zakat_history',
     CASH_DRAWER_TABLE, // 'cash_drawer_audits'
-    'receivables',
     'salary_targets'
   ];
 
@@ -1697,6 +1719,17 @@ async function clearFullSupabaseData(){
 
   for(const table of DELETABLE_TABLES){
     try{
+      if(table==='transactions'){
+        // Hapus transaksi non-hutang; hutang belum lunas tetap dipertahankan dan hutang lunas dibersihkan terpisah
+        const { error } = await supabaseClient
+          .from('transactions')
+          .delete()
+          .eq('owner_id', OWNER_ID)
+          .neq('type', DEBT_IN_TYPE)
+          .neq('type', DEBT_PAY_TYPE);
+        if(error) console.warn('Hapus data transactions info:', error);
+        continue;
+      }
       const { error } = await supabaseClient.from(table).delete().eq('owner_id', OWNER_ID);
       if(error) console.warn('Hapus data ' + table + ' info:', error);
     }catch(err){
@@ -1704,12 +1737,18 @@ async function clearFullSupabaseData(){
     }
   }
 
-  // Muat ulang kategori & pastikan kategori tetap ada
+  await cleanupSettledDebtAndReceivables();
+
+  // Muat ulang kategori, auto debit, & buku piutang agar data terlindungi tetap tampil
   try{
     await loadExpenseCategories();
     await ensureDefaultExpenseCategories();
     await loadExpenseCategories();
   }catch(e){console.warn('Kategori tetap dipertahankan, tapi gagal dimuat ulang:',e);}
+
+  try{
+    await loadReceivables();
+  }catch(e){}
 
   // Muat ulang auto debit settings agar pengaturan tetap aktif
   try{
@@ -1717,13 +1756,11 @@ async function clearFullSupabaseData(){
   }catch(e){}
 }
 function resetLocalAfterFullDelete(){
-  transactions=[];
+  transactions=(transactions||[]).filter(isDebtTx);
   zakatHistory=[];
   emergencyFundHistory=[];
   cashDrawerAudits=[];
-  receivables=[];
-  salaryTargets=[];
-  // auto_debit_settings & expense_categories TIDAK direset agar tetap aktif & tampil
+  // auto_debit_settings, expense_categories, receivables (Buku Piutang), & transaksi Hutang Uang TIDAK direset
   pendingFirebaseUploads=[];
   firebaseIncomeRows=[];
   firebaseIncomeTotal=0;
@@ -1733,20 +1770,49 @@ function resetLocalAfterFullDelete(){
   if($('pendingUploadSummary'))$('pendingUploadSummary').innerText='Belum ada scan setelah reset full.';
   if($('pendingScanStatus'))$('pendingScanStatus').innerText='Idle';
 }
-async function importTransactions(newTransactions){
-  // Import hanya mengganti data manual. Data SERVER LOCK tetap dipertahankan.
+async function importTransactions(newTransactions, opts={}){
+  // Import manual transaksi (+ opsional SERVER LOCK & Auto-QRIS saat restore dari XLSX setelah full reset)
+  const includeServerLock=opts&&opts.includeServerLock===true;
   await clearManualTransactions();
-  const manualRows=(newTransactions||[]).filter(t=>!isFirebaseUploaded(t));
-  const mapRow=t=>({id:t.id,owner_id:OWNER_ID,date:t.date,description:t.description,amount:t.amount,type:t.type,category_id:t.category_id||null,category_name:t.category_name||''});
+  const catIdByName=new Map((expenseCategories||[]).map(c=>[String(c.name||'').trim().toLowerCase(),c.id]));
+  const existingFbDates=new Set((transactions||[]).filter(t=>isFirebaseUploaded(t)&&!t.__firebasePreview).map(t=>String(t.date||'').slice(0,10)));
+  const existingAutoQrisSig=new Set((transactions||[]).filter(isAutoQrisCashOut).map(t=>`${String(t.date||'').slice(0,10)}|${Math.round(Number(t.amount||0))}|${cleanCashOutDesc(t.description)}`));
+  const existingDebtSig=new Set((transactions||[]).filter(isDebtTx).map(t=>`${String(t.date||'').slice(0,10)}|${t.type}|${Math.round(Number(t.amount||0))}|${cleanDebtDesc(t.description)}`));
+  const rowsToRestore=(newTransactions||[]).filter(t=>{
+    if(!t)return false;
+    if(isFirebaseUploaded(t)){
+      if(!includeServerLock)return false;
+      const d=String(t.date||'').slice(0,10);
+      if(!d||existingFbDates.has(d))return false;
+      existingFbDates.add(d);
+      return true;
+    }
+    if(isAutoQrisCashOut(t)){
+      const sig=`${String(t.date||'').slice(0,10)}|${Math.round(Number(t.amount||0))}|${cleanCashOutDesc(t.description)}`;
+      if(existingAutoQrisSig.has(sig))return false;
+      existingAutoQrisSig.add(sig);
+    }
+    if(isDebtTx(t)){
+      const sig=`${String(t.date||'').slice(0,10)}|${t.type}|${Math.round(Number(t.amount||0))}|${cleanDebtDesc(t.description)}`;
+      if(existingDebtSig.has(sig))return false;
+      existingDebtSig.add(sig);
+    }
+    return true;
+  });
+  const mapRow=t=>{
+    const catName=String(t.category_name||'').trim();
+    const resolvedCatId=t.category_id||catIdByName.get(catName.toLowerCase())||null;
+    return {id:t.id,owner_id:OWNER_ID,date:t.date,description:t.description,amount:Number(t.amount||0),type:t.type,category_id:resolvedCatId,category_name:catName};
+  };
   const isManualIncomeRow=t=>(t.type==='income'&&!isFirebaseUploaded(t)&&!t.__firebasePreview&&!isCashDrawerAdjustmentTx(t));
-  const manualIncomeRows=manualRows.filter(isManualIncomeRow).map(mapRow);
-  const regularTxRows=manualRows.filter(t=>!isManualIncomeRow(t)).map(mapRow);
-  if(regularTxRows.length){
-    const{error}=await supabaseClient.from('transactions').insert(regularTxRows);
+  const manualIncomeRows=rowsToRestore.filter(isManualIncomeRow).map(mapRow);
+  const regularTxRows=rowsToRestore.filter(t=>!isManualIncomeRow(t)).map(mapRow);
+  for(let i=0;i<regularTxRows.length;i+=200){
+    const{error}=await supabaseClient.from('transactions').upsert(regularTxRows.slice(i,i+200),{onConflict:'id'});
     if(error)throw error;
   }
-  if(manualIncomeRows.length){
-    const{error}=await supabaseClient.from('manual_incomes').insert(manualIncomeRows);
+  for(let i=0;i<manualIncomeRows.length;i+=200){
+    const{error}=await supabaseClient.from('manual_incomes').upsert(manualIncomeRows.slice(i,i+200),{onConflict:'id'});
     if(error)throw error;
   }
 }
@@ -2288,13 +2354,14 @@ async function deleteTransaction(id){
 }
 async function requestClearAll(){
   openPasswordModal(async()=>{
-    if(confirm('Hapus semua data manual? Data SERVER LOCK tidak akan dihapus.')){
+    if(confirm('Hapus semua data manual?\n\nData SERVER LOCK serta Hutang Uang & Buku Piutang yang BELUM LUNAS tetap dipertahankan (yang sudah LUNAS ikut dibersihkan).')){
       try{
         await clearManualTransactions();
         await saveZakatHistory([]);
         await loadTransactions();
+        try{await loadReceivables();}catch(e){}
         render();
-        showToast('Data manual dihapus. SERVER LOCK tetap aman.');
+        showToast('Data manual dihapus. SERVER LOCK & hutang/piutang belum lunas tetap aman.');
       }catch(e){showToast('Gagal reset: '+e.message)}
     }
   });
@@ -2303,6 +2370,9 @@ async function requestFullReset(){
   openPasswordModal(async()=>{
     const totalTx=(transactions||[]).length;
     const totalCat=(expenseCategories||[]).length;
+    const unpaidRec=(receivables||[]).filter(r=>r.status!=='paid').length;
+    const paidRec=(receivables||[]).filter(r=>r.status==='paid').length;
+    const activeDebt=getDebtSummary().active;
     const autoDebitLabel=autoDebitSettings?.enabled ? ('Aktif (' + formatRupiah(autoDebitSettings.amount||0) + '/hari)') : 'Nonaktif';
     const ok1=confirm(
       'PERINGATAN HAPUS SEMUA DATA FULL!\n\n' +
@@ -2311,16 +2381,18 @@ async function requestFullReset(){
       '• Semua pemasukan manual (manual_incomes)\n' +
       '• Semua cash out QRIS/Tabungan & operasional\n' +
       '• Semua riwayat zakat & audit cash fisik\n' +
-      '• Semua buku piutang (receivables)\n' +
-      '• Semua target gaji (salary_targets)\n\n' +
-      'TABEL YANG AMAN (TIDAK BOLEH & TIDAK AKAN DIHAPUS):\n' +
+      '• Semua target gaji (salary_targets)\n' +
+      '• Hutang Uang & Buku Piutang yang sudah LUNAS' + (paidRec?` (${paidRec} piutang lunas)`:'') + '\n\n' +
+      'DATA YANG AMAN (TIDAK DIHAPUS):\n' +
       '✓ auto_debit_settings (Status: ' + autoDebitLabel + ')\n' +
-      '✓ expense_categories (' + totalCat + ' Kategori Pengeluaran)\n\n' +
-      'Total transaksi yang akan dihapus: ' + totalTx + ' data.\n\n' +
+      '✓ expense_categories (' + totalCat + ' Kategori Pengeluaran)\n' +
+      '✓ Hutang Uang BELUM LUNAS (Sisa: ' + formatRupiah(activeDebt) + ')\n' +
+      '✓ Buku Piutang BELUM LUNAS (' + unpaidRec + ' data)\n\n' +
+      'Total transaksi yang akan dicek: ' + totalTx + ' data.\n\n' +
       'Lanjutkan?'
     );
     if(!ok1)return;
-    const ok2=confirm('Konfirmasi terakhir: data yang dihapus tidak bisa dikembalikan dari aplikasi. Tetap hapus semua data full?');
+    const ok2=confirm('Konfirmasi terakhir: data yang dihapus tidak bisa dikembalikan dari aplikasi. Tetap hapus semua data?');
     if(!ok2)return;
     try{
       await clearFullSupabaseData();
@@ -2335,7 +2407,7 @@ async function requestFullReset(){
       renderCategorySelects();
       render();
       renderFirebaseUploadCard();
-      showToast('Semua data dihapus. auto_debit_settings & expense_categories tetap aman.');
+      showToast('Data dihapus. Hutang & Piutang belum lunas, Auto Debet, & Kategori tetap aman.');
     }catch(e){showToast('Gagal hapus full: '+e.message)}
   });
 }
@@ -2926,10 +2998,12 @@ function render(){
   // Ini yang membuat Saldo Bersih langsung berubah setelah upload omset Server Pusat.
   const dashboardRows=getDashboardTransactions();
   const today=getLocalDateString(), thisMonth=today.slice(0,7);
-  let totalIn=0,totalOut=0,todayOut=0,monthOut=0;
+  let totalIn=0,piutangIn=0,totalOut=0,todayOut=0,monthOut=0;
   dashboardRows.forEach(t=>{
-    if(t.type==='income')totalIn+=Number(t.amount||0);
-    else if(isBusinessExpense(t)){
+    if(t.type==='income'){
+      if(isPiutangPaymentTx(t))piutangIn+=Number(t.amount||0);
+      else totalIn+=Number(t.amount||0);
+    }else if(isBusinessExpense(t)){
       // cashout (QRIS/Tabungan) hanya kurangi cash fisik, bukan pengeluaran bisnis
       totalOut+=Number(t.amount||0);
       if(t.date===today)todayOut+=Number(t.amount||0);
@@ -2943,7 +3017,7 @@ function render(){
   const debtSummary=getDebtSummary(dashboardRows);
   const debtBalance=debtSummary.borrowed-debtSummary.paid;
   const profit=totalInWithFirebase*.2;
-  const net=totalInWithFirebase-totalOut+debtBalance;
+  const net=totalInWithFirebase+piutangIn-totalOut+debtBalance;
   $('totalIncome').innerText=formatRupiah(totalInWithFirebase);
   $('totalExpense').innerText=formatRupiah(todayOut);   // hero: hari ini
   $('autoProfit').innerText=formatRupiah(profit);
@@ -3067,20 +3141,277 @@ function getBackupPayload(){
     salaryTargets:Array.isArray(salaryTargets)?salaryTargets:[]
   };
 }
+let pendingXlsxRestorePayload = null;
 function openBackupModal(){
-  if(!transactions.length&&!zakatHistory.length&&!(cashDrawerAudits||[]).length&&!(expenseCategories||[]).length&&!(receivables||[]).length&&!(salaryTargets||[]).length){showToast('Data kosong');return}
   $('backupOptionModal').classList.remove('hidden')
 }
 function closeBackupModal(){$('backupOptionModal').classList.add('hidden')}
-function showImportModal(){closeBackupModal();$('importModal').classList.remove('hidden')}
-function closeImportModal(){$('importModal').classList.add('hidden');$('importDataText').value=''}
+function setImportXlsxStatus(msg=''){
+  const el=$('importXlsxStatus');
+  if(!el)return;
+  if(!msg){el.classList.add('hidden');el.textContent='';}
+  else{el.classList.remove('hidden');el.textContent=msg;}
+}
+function showImportModal(){
+  closeBackupModal();
+  pendingXlsxRestorePayload=null;
+  setImportXlsxStatus('');
+  if($('importJsonFile'))$('importJsonFile').value='';
+  $('importModal').classList.remove('hidden');
+}
+function closeImportModal(){
+  $('importModal').classList.add('hidden');
+  pendingXlsxRestorePayload=null;
+  setImportXlsxStatus('');
+  if($('importDataText'))$('importDataText').value='';
+  if($('importJsonFile'))$('importJsonFile').value='';
+}
+function parseExcelDateCell(val){
+  if(val===null||val===undefined||val==='')return '';
+  if(typeof val==='number'&&typeof XLSX!=='undefined'&&XLSX.SSF?.parse_date_code){
+    const d=XLSX.SSF.parse_date_code(val);
+    if(d&&d.y&&d.m&&d.d)return `${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`;
+  }
+  const s=String(val).trim();
+  if(/^\d{4}-\d{2}-\d{2}/.test(s))return s.slice(0,10);
+  const dmy=s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+  if(dmy)return `${dmy[3]}-${String(dmy[2]).padStart(2,'0')}-${String(dmy[1]).padStart(2,'0')}`;
+  return '';
+}
+function parseExcelNumCell(val){
+  if(typeof val==='number'&&Number.isFinite(val))return Math.round(val);
+  const raw=String(val??'').trim();
+  if(!raw)return 0;
+  const cleaned=raw.replace(/rp/ig,'').replace(/\s+/g,'').replace(/\./g,'').replace(/,/g,'.');
+  const n=Number(cleaned);
+  return Number.isFinite(n)?Math.round(n):0;
+}
+function parseKasBackupXlsxWorkbook(wb){
+  const sheetNames=Array.isArray(wb?.SheetNames)?wb.SheetNames:[];
+  const findSheet=(...cands)=>cands.find(c=>sheetNames.some(s=>s.toLowerCase()===c.toLowerCase()));
+  const getRows=(name)=>{
+    const real=sheetNames.find(s=>s.toLowerCase()===String(name||'').toLowerCase());
+    if(!real||!wb.Sheets[real])return [];
+    return XLSX.utils.sheet_to_json(wb.Sheets[real],{header:1,raw:true,defval:''});
+  };
+  const normCol=v=>String(v||'').trim().toLowerCase().replace(/\s+/g,' ');
+  const txs=[];
+  const catNames=new Set();
+  const baseId=Date.now();
+  let seq=0;
+  const nextId=()=>baseId+(seq++);
+
+  // 1. Utama: Sheet "Semua Transaksi"
+  const sAll=findSheet('Semua Transaksi');
+  if(sAll){
+    const aoa=getRows(sAll);
+    const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c)==='tanggal')&&r.some(c=>normCol(c).startsWith('nominal')));
+    if(hdrIdx>=0){
+      const hdr=aoa[hdrIdx].map(normCol);
+      const col=n=>hdr.findIndex(h=>h===n||h.startsWith(n));
+      const iDate=col('tanggal'), iDesc=col('deskripsi'), iJenis=col('jenis'), iKat=col('kategori'), iSrc=col('sumber'), iNom=col('nominal'), iStat=col('status');
+      for(let r=hdrIdx+1;r<aoa.length;r++){
+        const row=aoa[r]||[];
+        const date=parseExcelDateCell(row[iDate]);
+        if(!date)continue;
+        const descRaw=String(row[iDesc]||'').trim();
+        const jenis=String(row[iJenis]||'').trim();
+        const kat=String(row[iKat]||'').trim();
+        const src=String(row[iSrc]||'').trim();
+        const status=String(iStat>=0?row[iStat]:'').trim();
+        const amount=parseExcelNumCell(row[iNom]);
+        if(/live\s*server/i.test(status)||/live/i.test(src))continue;
+        let type='expense', description=descRaw||'Pengeluaran', category_name=kat||'Lainnya';
+        if(/pemasukan/i.test(jenis)){
+          type='income';
+          category_name='Pemasukan';
+          if(/server\s*lock/i.test(src)||/server\s*lock/i.test(status)){
+            description=descRaw.startsWith('[FIREBASE:')?descRaw:`[FIREBASE:${date}] ${descRaw||'Omset Kasir Server Pusat'}`;
+          }else{
+            description=descRaw||'Pemasukan Manual';
+          }
+        }else if(/cash\s*out/i.test(jenis)){
+          type='expense';
+          let coType='lainnya';
+          if(/tabungan/i.test(kat))coType='tabungan';
+          else if(/qris/i.test(kat))coType='qris';
+          description=descRaw.startsWith('[CASHOUT:')?descRaw:`${CASHOUT_PREFIX}${coType}] ${descRaw||kat||'Cash Out'}`;
+          category_name=kat||'Cash Out';
+        }else if(/hutang/i.test(jenis)){
+          if(/pinjam/i.test(kat)){
+            type=DEBT_IN_TYPE;
+            description=descRaw.startsWith(DEBT_IN_PREFIX)?descRaw:`${DEBT_IN_PREFIX}${descRaw||'Pinjam Uang'}`;
+          }else{
+            type=DEBT_PAY_TYPE;
+            description=descRaw.startsWith(DEBT_PAY_PREFIX)?descRaw:`${DEBT_PAY_PREFIX}${descRaw||'Bayar Pokok Hutang'}`;
+          }
+          category_name=kat||'Hutang';
+        }else{
+          type='expense';
+          description=descRaw||kat||'Pengeluaran';
+          if(category_name&&!/^(cash out|pendapatan|pinjam|bayar pokok)/i.test(category_name))catNames.add(category_name);
+        }
+        txs.push({id:nextId(),date,description,amount,type,category_name});
+      }
+    }
+  }else{
+    // Fallback jika workbook tidak punya sheet "Semua Transaksi"
+    const sInc=findSheet('Pendapatan');
+    if(sInc){
+      const aoa=getRows(sInc);
+      const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c)==='tanggal')&&r.some(c=>normCol(c).startsWith('nominal')));
+      if(hdrIdx>=0){
+        const hdr=aoa[hdrIdx].map(normCol);
+        const iDate=hdr.indexOf('tanggal'), iDesc=hdr.indexOf('deskripsi'), iSrc=hdr.indexOf('sumber'), iNom=hdr.findIndex(h=>h.startsWith('nominal'));
+        for(let r=hdrIdx+1;r<aoa.length;r++){
+          const row=aoa[r]||[], date=parseExcelDateCell(row[iDate]);
+          if(!date)continue;
+          const descRaw=String(row[iDesc]||'').trim(), src=String(row[iSrc]||'').trim();
+          if(/live/i.test(src))continue;
+          const description=/server\s*lock/i.test(src)?(descRaw.startsWith('[FIREBASE:')?descRaw:`[FIREBASE:${date}] ${descRaw||'Omset Kasir Server Pusat'}`):(descRaw||'Pemasukan Manual');
+          txs.push({id:nextId(),date,description,amount:parseExcelNumCell(row[iNom]),type:'income',category_name:'Pemasukan'});
+        }
+      }
+    }
+    const sExp=findSheet('Pengeluaran');
+    if(sExp){
+      const aoa=getRows(sExp);
+      const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c)==='tanggal')&&r.some(c=>normCol(c).startsWith('nominal')));
+      if(hdrIdx>=0){
+        const hdr=aoa[hdrIdx].map(normCol);
+        const iDate=hdr.indexOf('tanggal'), iDesc=hdr.indexOf('deskripsi'), iKat=hdr.indexOf('kategori'), iNom=hdr.findIndex(h=>h.startsWith('nominal'));
+        for(let r=hdrIdx+1;r<aoa.length;r++){
+          const row=aoa[r]||[], date=parseExcelDateCell(row[iDate]);
+          if(!date)continue;
+          const kat=String(row[iKat]||'Lainnya').trim()||'Lainnya';
+          catNames.add(kat);
+          txs.push({id:nextId(),date,description:String(row[iDesc]||kat).trim(),amount:parseExcelNumCell(row[iNom]),type:'expense',category_name:kat});
+        }
+      }
+    }
+    const sCo=findSheet('Cash Out');
+    if(sCo){
+      const aoa=getRows(sCo);
+      const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c)==='tanggal')&&r.some(c=>normCol(c).startsWith('nominal')));
+      if(hdrIdx>=0){
+        const hdr=aoa[hdrIdx].map(normCol);
+        const iDate=hdr.indexOf('tanggal'), iDesc=hdr.findIndex(h=>h==='keterangan'||h==='deskripsi'), iKat=hdr.findIndex(h=>h.includes('jenis')), iNom=hdr.findIndex(h=>h.startsWith('nominal'));
+        for(let r=hdrIdx+1;r<aoa.length;r++){
+          const row=aoa[r]||[], date=parseExcelDateCell(row[iDate]);
+          if(!date)continue;
+          const kat=String(row[iKat]||'').trim(), descRaw=String(row[iDesc]||'').trim();
+          const coType=/tabungan/i.test(kat)?'tabungan':(/qris/i.test(kat)?'qris':'lainnya');
+          txs.push({id:nextId(),date,description:descRaw.startsWith('[CASHOUT:')?descRaw:`${CASHOUT_PREFIX}${coType}] ${descRaw||'Cash Out'}`,amount:parseExcelNumCell(row[iNom]),type:'expense',category_name:kat||'Cash Out'});
+        }
+      }
+    }
+  }
+
+  // 2. Kategori dari sheet Kategori Pengeluaran
+  const sKat=findSheet('Kategori Pengeluaran');
+  if(sKat){
+    const aoa=getRows(sKat);
+    const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c)==='kategori'));
+    if(hdrIdx>=0){
+      const iKat=aoa[hdrIdx].map(normCol).indexOf('kategori');
+      for(let r=hdrIdx+1;r<aoa.length;r++){
+        const nm=String((aoa[r]||[])[iKat]||'').trim();
+        if(nm&&!/^total$/i.test(nm))catNames.add(nm);
+      }
+    }
+  }
+
+  // 3. Zakat
+  const zakatHistory=[];
+  const sZakat=findSheet('Zakat');
+  if(sZakat){
+    const aoa=getRows(sZakat);
+    const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c)==='tanggal')&&r.some(c=>normCol(c).includes('zakat dibayar')));
+    if(hdrIdx>=0){
+      const hdr=aoa[hdrIdx].map(normCol);
+      const iDate=hdr.indexOf('tanggal'), iLaba=hdr.findIndex(h=>h.startsWith('dari laba')), iPaid=hdr.findIndex(h=>h.startsWith('zakat dibayar')), iStat=hdr.indexOf('status'), iNote=hdr.indexOf('catatan');
+      for(let r=hdrIdx+1;r<aoa.length;r++){
+        const row=aoa[r]||[], rawDate=String(row[iDate]||'').trim();
+        if(!parseExcelDateCell(rawDate))continue;
+        const paid=parseExcelNumCell(row[iPaid]);
+        if(paid<=0)continue;
+        const profitAtPayment=parseExcelNumCell(row[iLaba])||roundRp(paid/0.025);
+        zakatHistory.push({id:nextId(),date:rawDate,profitAtPayment,zakatPaid:paid,cancelled:/batal/i.test(String(row[iStat]||'')),note:String(row[iNote]||'').trim()});
+      }
+    }
+  }
+
+  // 4. Buku Piutang
+  const receivables=[];
+  const sPiu=findSheet('Buku Piutang');
+  if(sPiu){
+    const aoa=getRows(sPiu);
+    const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c).includes('nama peminjam')));
+    if(hdrIdx>=0){
+      const hdr=aoa[hdrIdx].map(normCol);
+      const iName=hdr.findIndex(h=>h.includes('nama peminjam')), iAmt=hdr.findIndex(h=>h.startsWith('nominal piutang')), iPaid=hdr.findIndex(h=>h.startsWith('sudah dibayar')), iStat=hdr.indexOf('status'), iNote=hdr.indexOf('catatan');
+      for(let r=hdrIdx+1;r<aoa.length;r++){
+        const row=aoa[r]||[], name=String(row[iName]||'').trim();
+        if(!name||/^total\b/i.test(name)||/^belum ada data/i.test(name))continue;
+        const amount=parseExcelNumCell(row[iAmt]), paid=parseExcelNumCell(row[iPaid]);
+        if(amount<=0)continue;
+        receivables.push({name,amount,paid_amount:paid,status:/^lunas$/i.test(String(row[iStat]||''))?'paid':(paid>0?'partial':'unpaid'),description:String(row[iNote]||'').trim()});
+      }
+    }
+  }
+
+  const expenseCategories=Array.from(catNames).map((name,i)=>({id:nextId()+i,name,sort_order:(i+1)*10}));
+  return {app:'alfajri-finance-xlsx-restore',includeServerLock:true,transactions:txs,zakatHistory,expenseCategories,receivables};
+}
+async function handleImportBackupFile(ev){
+  const f=ev?.target?.files?.[0];
+  if(!f)return;
+  const lower=String(f.name||'').toLowerCase();
+  if(lower.endsWith('.xlsx')||lower.endsWith('.xls')){
+    try{
+      if(typeof XLSX==='undefined')throw new Error('Pustaka Excel belum termuat');
+      const buf=await f.arrayBuffer();
+      const wb=XLSX.read(new Uint8Array(buf),{type:'array'});
+      const payload=parseKasBackupXlsxWorkbook(wb);
+      if(!payload.transactions.length&&!payload.zakatHistory.length&&!payload.receivables.length){
+        showToast('Tidak ada data transaksi/zakat/piutang terbaca di file Excel ini');
+        return;
+      }
+      pendingXlsxRestorePayload=payload;
+      if($('importDataText'))$('importDataText').value='';
+      const srvCount=payload.transactions.filter(isFirebaseUploaded).length;
+      setImportXlsxStatus(`Excel siap restore: ${payload.transactions.length} transaksi (${srvCount} SERVER LOCK), ${payload.zakatHistory.length} zakat, ${payload.receivables.length} piutang, ${payload.expenseCategories.length} kategori. Klik Restore Sekarang.`);
+      showToast(`File "${f.name}" berhasil dibaca`);
+    }catch(e){
+      console.warn('Baca XLSX gagal:',e);
+      pendingXlsxRestorePayload=null;
+      setImportXlsxStatus('');
+      showToast('Gagal baca file Excel: '+(e.message||e));
+    }
+    return;
+  }
+  const reader=new FileReader();
+  reader.onload=()=>{
+    pendingXlsxRestorePayload=null;
+    setImportXlsxStatus('');
+    if($('importDataText'))$('importDataText').value=String(reader.result||'');
+    showToast(`File "${f.name}" siap. Klik Restore Sekarang.`);
+  };
+  reader.onerror=()=>showToast('Gagal membaca file JSON');
+  reader.readAsText(f);
+}
+function hasAnyBackupData(){
+  return Boolean(transactions.length||zakatHistory.length||(emergencyFundHistory||[]).length||(cashDrawerAudits||[]).length||(expenseCategories||[]).length||(receivables||[]).length||(salaryTargets||[]).length);
+}
 function exportToFile(){
+  if(!hasAnyBackupData()){showToast('Data masih kosong');return}
   const payload=getBackupPayload();
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
   a.href=url;a.download=`rocky_backup_${getLocalDateString()}.json`;a.click();URL.revokeObjectURL(url);closeBackupModal();
   showToast('Backup tersimpan (transaksi + zakat + audit cash fisik + piutang + target gaji + kategori)')
 }
 function copyToClipboard(){
+  if(!hasAnyBackupData()){showToast('Data masih kosong');return}
   const payload=getBackupPayload();
   navigator.clipboard.writeText(JSON.stringify(payload)).then(()=>{closeBackupModal();showToast('Data disalin (transaksi + zakat + audit cash fisik + piutang + target gaji + kategori)')}).catch(()=>showToast('Gagal salin'))
 }
@@ -3175,13 +3506,15 @@ async function restoreSalaryTargets(importedTargets){
   await loadSalaryTargets();
   return rows.length;
 }
-async function importFromText(){try{const raw=$('importDataText').value.trim();if(!raw){showToast('Data kosong');return}const parsed=JSON.parse(raw);
-  // Support format baru {transactions,zakatHistory,expenseCategories,receivables,salaryTargets} dan format lama array transaksi langsung.
+async function importFromText(){try{const raw=($('importDataText')?.value||'').trim();let rawParsed=null;if(pendingXlsxRestorePayload&&!raw){rawParsed=pendingXlsxRestorePayload;}else{if(!raw){showToast('Pilih file JSON/XLSX atau tempel data terlebih dahulu');return}rawParsed=JSON.parse(raw);}
+  const parsed=(rawParsed&&rawParsed.backup&&typeof rawParsed.backup==='object')?rawParsed.backup:((rawParsed&&rawParsed.data&&typeof rawParsed.data==='object'&&!Array.isArray(rawParsed.transactions))?rawParsed.data:rawParsed);
+  const includeServerLock=Boolean(parsed&&parsed.includeServerLock===true);
+  // Support format baru {transactions,zakatHistory,expenseCategories,receivables,salaryTargets}, Excel XLSX parser, dan format lama array transaksi langsung.
   let importedTx=[], importedZakat=[], importedEmergency=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[];
   if(Array.isArray(parsed)){
     importedTx=parsed;
-  } else if(parsed&&Array.isArray(parsed.transactions)){
-    importedTx=parsed.transactions;
+  } else if(parsed&&typeof parsed==='object'&&(Array.isArray(parsed.transactions)||Array.isArray(parsed.zakatHistory)||Array.isArray(parsed.emergencyFundHistory)||Array.isArray(parsed.expenseCategories)||Array.isArray(parsed.cashDrawerAudits)||Array.isArray(parsed.receivables)||Array.isArray(parsed.salaryTargets))){
+    importedTx=Array.isArray(parsed.transactions)?parsed.transactions:[];
     importedZakat=Array.isArray(parsed.zakatHistory)?parsed.zakatHistory:[];
     importedEmergency=Array.isArray(parsed.emergencyFundHistory)?parsed.emergencyFundHistory:[];
     importedCategories=Array.isArray(parsed.expenseCategories)?parsed.expenseCategories:[];
@@ -3189,20 +3522,40 @@ async function importFromText(){try{const raw=$('importDataText').value.trim();i
     importedReceivables=Array.isArray(parsed.receivables)?parsed.receivables:[];
     importedSalaryTargets=Array.isArray(parsed.salaryTargets)?parsed.salaryTargets:[];
   } else throw new Error('format');
-  importedTx=importedTx.map(t=>({...t,amount:Number(t.amount||0)}));
-  const ok=importedTx.every(i=>i.id&&i.date&&i.description&&Number.isFinite(Number(i.amount))&&(i.type==='income'||i.type==='expense'||i.type===DEBT_IN_TYPE||i.type===DEBT_PAY_TYPE));
+  const seenTxIds=new Set();
+  importedTx=importedTx.map((t,idx)=>{
+    let id=Number(t&&t.id);
+    if(!Number.isFinite(id)||id<=0) id=Date.now()+idx;
+    while(seenTxIds.has(id)) id++;
+    seenTxIds.add(id);
+    const type=(t&&t.type)||'expense';
+    const desc=String((t&&(t.description??t.note??t.category_name))||(type==='income'?'Pemasukan':'Pengeluaran')).trim()||(type==='income'?'Pemasukan':'Pengeluaran');
+    return {...t,id,date:String(t?.date||'').slice(0,10),description:desc,amount:Number(t?.amount||0),type};
+  });
+  const ok=importedTx.every(i=>i.id&&/^\d{4}-\d{2}-\d{2}$/.test(i.date)&&Number.isFinite(Number(i.amount))&&(i.type==='income'||i.type==='expense'||i.type===DEBT_IN_TYPE||i.type===DEBT_PAY_TYPE));
   if(!ok)throw new Error('format');
+  if(!confirm(`Restore ${importedTx.length} transaksi${importedZakat.length?` + ${importedZakat.length} zakat`:''}${importedReceivables.length?` + ${importedReceivables.length} piutang`:''} ke Kas Pribadi?`))return;
   const catCount=await restoreExpenseCategories(importedCategories);
-  await importTransactions(importedTx);
-  if(importedZakat.length){await saveZakatHistory(importedZakat);}
+  await importTransactions(importedTx,{includeServerLock});
+  if(importedZakat.length){
+    const existingZ=getZakatHistory();
+    const seenZ=new Set(existingZ.map(z=>`${String(z.date||'').slice(0,16)}|${roundRp(z.zakatPaid)}`));
+    const extraZ=importedZakat.filter(z=>!seenZ.has(`${String(z.date||'').slice(0,16)}|${roundRp(z.zakatPaid)}`));
+    if(extraZ.length)await saveZakatHistory([...existingZ,...extraZ]);
+  }
   if(importedEmergency.length){await saveEmergencyFundHistory(importedEmergency);}
   const cashDrawerCount=await restoreCashDrawerAudits(importedCashDrawer);
-  const recCount=await restoreReceivables(importedReceivables);
+  let recCount=0;
+  if(importedReceivables.length){
+    const existingRec=new Set((receivables||[]).map(r=>`${String(r.name||'').trim().toLowerCase()}|${Math.round(Number(r.amount||0))}`));
+    const missingRec=importedReceivables.filter(r=>!existingRec.has(`${String(r.name||'').trim().toLowerCase()}|${Math.round(Number(r.amount||0))}`));
+    recCount=await restoreReceivables(missingRec);
+  }
   const salCount=await restoreSalaryTargets(importedSalaryTargets);
   await loadTransactions();await loadZakatHistory();await loadEmergencyFundHistory();try{await loadCashDrawerAudits();}catch(e){}try{await loadReceivables();}catch(e){}try{await loadSalaryTargets();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
   renderCategorySelects();render();closeImportModal();
-  showToast('Import berhasil'+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(recCount?` · ${recCount} piutang`:``)+(salCount?` · ${salCount} target gaji`:``)+(catCount?` · ${catCount} kategori`:``))
-}catch(e){console.warn('Import gagal:',e);showToast('Format JSON salah / restore gagal')}}
+  showToast('Restore berhasil'+(importedTx.length?` · ${importedTx.length} trx`:``)+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(recCount?` · ${recCount} piutang`:``)+(salCount?` · ${salCount} target gaji`:``)+(catCount?` · ${catCount} kategori`:``))
+}catch(e){console.warn('Import gagal:',e);showToast('Format JSON/XLSX salah atau restore gagal')}}
 function showToast(message,duration=2600){const old=document.querySelector('.toast');if(old)old.remove();const t=document.createElement('div');t.className='toast';t.textContent=message;document.body.appendChild(t);setTimeout(()=>t.remove(),duration)}
 
 // =====================================================
@@ -3216,6 +3569,8 @@ const DEBT_IN_PREFIX='[HUTANG:PINJAM] ';
 const DEBT_PAY_PREFIX='[HUTANG:BAYAR] ';
 let currentDebtMode='borrow';
 
+function isPiutangPaymentTx(t={}){return String(t?.description||'').startsWith('[PELUNASAN PIUTANG]')}
+function isPiutangExpenseTx(t={}){return t?.type==='expense'&&String(t?.description||'').startsWith('[PIUTANG]')}
 function isDebtIn(t){return t&&t.type===DEBT_IN_TYPE}
 function isDebtPay(t){return t&&t.type===DEBT_PAY_TYPE}
 function isDebtTx(t){return isDebtIn(t)||isDebtPay(t)}
@@ -4231,13 +4586,15 @@ function getProfitSummaryData(filter){
   const todayCovered=(filter==='today')||(filter==='month'&&today.startsWith(thisMonth))||(filter==='year'&&today.startsWith(thisYear))||(filter==='custom'&&s&&e&&today>=s&&today<=e);
   let fbExtra=0;
   if(todayCovered&&fbToday>0&&!uploadedTodayTx)fbExtra=fbToday;
-  const piutangPayments = incomeRows.filter(t=>String(t.description||'').startsWith('[PELUNASAN PIUTANG]'));
+  const piutangPayments = incomeRows.filter(isPiutangPaymentTx);
   const piutangPaymentTotal = piutangPayments.reduce((sum,t)=>sum+Number(t.amount||0),0);
-  const realIncomeRows = incomeRows.filter(t=>!String(t.description||'').startsWith('[PELUNASAN PIUTANG]'));
+  const piutangExpenseTotal = expenseRows.filter(isPiutangExpenseTx).reduce((sum,t)=>sum+Number(t.amount||0),0);
+  const piutangOffset = Math.min(piutangExpenseTotal, piutangPaymentTotal);
+  const realIncomeRows = incomeRows.filter(t=>!isPiutangPaymentTx(t));
 
   const totalIncome=realIncomeRows.reduce((sum,t)=>sum+Number(t.amount||0),0)+fbExtra;
   const manualIncome=realIncomeRows.filter(t=>!isFirebaseUploaded(t)&&!t.__firebasePreview&&!isCashDrawerAdjustmentTx(t)).reduce((sum,t)=>sum+Number(t.amount||0),0);
-  const totalExpense=expenseRows.reduce((sum,t)=>sum+Number(t.amount||0),0) - piutangPaymentTotal;
+  const totalExpense=expenseRows.reduce((sum,t)=>sum+Number(t.amount||0),0) - piutangOffset;
   const laba=Math.round(totalIncome*.2);
   const sisaOperasional=Math.round(laba-totalExpense);
   return {totalIncome,manualIncome,totalExpense,laba,laba20:laba,sisaOperasional,labaBersih:Math.max(0,sisaOperasional)};
@@ -4280,7 +4637,7 @@ function showExpenseListTodayModal(){
 }
 function showManualIncomeListModalFiltered(){
   const today=getLocalDateString(), thisMonth=today.slice(0,7);
-  let incomes=getDashboardTransactions().filter(t=>t.type==='income'&&!isFirebaseUploaded(t));
+  let incomes=getDashboardTransactions().filter(t=>t.type==='income'&&!isFirebaseUploaded(t)&&!isPiutangPaymentTx(t));
   let subtitle='';
   if(currentProfitFilter==='today'){
     incomes=incomes.filter(t=>t.date===today);
@@ -4405,13 +4762,15 @@ function renderFinanceReport(){
   const p=getFinanceReportPeriod();
   const rows=getFinanceReportRows();
   const allIncomes = rows.filter(t=>t.type==='income');
-  const piutangPayments = allIncomes.filter(t=>String(t.description||'').startsWith('[PELUNASAN PIUTANG]'));
+  const piutangPayments = allIncomes.filter(isPiutangPaymentTx);
   const piutangPaymentTotal = piutangPayments.reduce((s,t)=>s+Number(t.amount||0),0);
-  const income = allIncomes.filter(t=>!String(t.description||'').startsWith('[PELUNASAN PIUTANG]')).reduce((s,t)=>s+Number(t.amount||0),0);
+  const income = allIncomes.filter(t=>!isPiutangPaymentTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const expenses=rows.filter(t=>t.type==='expense'&&!isCashOut(t));
-  const expenseTotal=expenses.reduce((s,t)=>s+Number(t.amount||0),0) - piutangPaymentTotal;
+  const piutangExpenseTotal=expenses.filter(isPiutangExpenseTx).reduce((s,t)=>s+Number(t.amount||0),0);
+  const piutangOffset=Math.min(piutangExpenseTotal, piutangPaymentTotal);
+  const expenseTotal=expenses.reduce((s,t)=>s+Number(t.amount||0),0) - piutangOffset;
   const cashOut=rows.filter(t=>isCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const net=income-expenseTotal;
+  const net=income+piutangPaymentTotal-expenseTotal;
   const profit20=Math.round(income*.2);
   const opsRemain=Math.round(profit20-expenseTotal);
   const set=(id,val,cls)=>{const el=$(id);if(el){el.innerText=formatRupiah(val);if(cls)el.className='num '+cls}};
@@ -4419,12 +4778,8 @@ function renderFinanceReport(){
   if($('reportPeriodLabel'))$('reportPeriodLabel').innerText=p.mode==='range'?`${p.start||'-'} s.d ${p.end||'-'}`:p.label;
   if($('reportCount'))$('reportCount').innerText=`${rows.length} data`;
   const byCat={};expenses.forEach(t=>{const nm=getExpenseCategoryName(t);if(!byCat[nm])byCat[nm]={total:0,rows:[]};byCat[nm].total+=Number(t.amount||0);byCat[nm].rows.push(t)});
-  if (piutangPaymentTotal > 0) {
-    const nm = 'Piutang';
-    if (!byCat[nm]) byCat[nm] = {total: 0, rows: []};
-    byCat[nm].total -= piutangPaymentTotal;
-    // ensure it doesn't go below 0 just in case
-    if (byCat[nm].total < 0) byCat[nm].total = 0;
+  if (piutangOffset > 0 && byCat['Piutang']) {
+    byCat['Piutang'].total = Math.max(0, byCat['Piutang'].total - piutangOffset);
   }
   const catRows=Object.entries(byCat).sort((a,b)=>b[1].total-a[1].total);
   const catBox=$('reportCategoryList');
@@ -4588,9 +4943,11 @@ function downloadCsvReport(){
   const period=getCsvReportPeriod();
   if((period.mode==='range')&&(!period.start||!period.end)){showToast('Pilih tanggal custom dulu');return;}
   const rows=getCsvReportTransactions(period);
-  const totalIncome=rows.filter(t=>t.type==='income').reduce((s,t)=>s+Number(t.amount||0),0);
-  const firebaseIncome=rows.filter(t=>t.type==='income'&&isFirebaseUploaded(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const manualIncome=rows.filter(t=>t.type==='income'&&!isFirebaseUploaded(t)).reduce((s,t)=>s+Number(t.amount||0),0);
+  const piutangPaymentTotal=rows.filter(t=>t.type==='income'&&isPiutangPaymentTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
+  const realIncomeRows=rows.filter(t=>t.type==='income'&&!isPiutangPaymentTx(t));
+  const totalIncome=realIncomeRows.reduce((s,t)=>s+Number(t.amount||0),0);
+  const firebaseIncome=realIncomeRows.filter(t=>isFirebaseUploaded(t)).reduce((s,t)=>s+Number(t.amount||0),0);
+  const manualIncome=realIncomeRows.filter(t=>!isFirebaseUploaded(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const businessExpense=rows.filter(t=>t.type==='expense'&&!isCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const opsExpense=rows.filter(t=>isOpsExpense(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const cashQris=rows.filter(t=>isCashOut(t)&&getCashOutType(t)==='qris').reduce((s,t)=>s+Number(t.amount||0),0);
@@ -4599,7 +4956,7 @@ function downloadCsvReport(){
   const totalCashOut=cashQris+cashTabungan+cashLainnya;
   const debtBorrow=rows.filter(isDebtIn).reduce((s,t)=>s+Number(t.amount||0),0);
   const debtPay=rows.filter(isDebtPay).reduce((s,t)=>s+Number(t.amount||0),0);
-  const saldoBersih=totalIncome-businessExpense;
+  const saldoBersih=totalIncome+piutangPaymentTotal-businessExpense;
   const cashSetelahPindah=saldoBersih-totalCashOut;
   const laba20=totalIncome*.2;
   const labaBersih20=laba20-businessExpense;
@@ -4893,10 +5250,11 @@ async function downloadMonthlyFinanceReport(){
     rows = getMonthlyReportRows(targetMonth);
   }
 
-  const incomeRows=rows.filter(t=>t.type==='income');
-  const firebaseLockIncomeRows=rows.filter(t=>t.type==='income'&&isFirebaseUploaded(t)&&!t.__firebasePreview);
-  const firebaseLiveIncomeRows=rows.filter(t=>t.type==='income'&&t.__firebasePreview);
-  const manualIncomeRows=rows.filter(t=>t.type==='income'&&!isFirebaseUploaded(t));
+  const piutangPayRows=rows.filter(t=>t.type==='income'&&isPiutangPaymentTx(t));
+  const incomeRows=rows.filter(t=>t.type==='income'&&!isPiutangPaymentTx(t));
+  const firebaseLockIncomeRows=incomeRows.filter(t=>isFirebaseUploaded(t)&&!t.__firebasePreview);
+  const firebaseLiveIncomeRows=incomeRows.filter(t=>t.__firebasePreview);
+  const manualIncomeRows=incomeRows.filter(t=>!isFirebaseUploaded(t));
   const businessExpenseRows=rows.filter(t=>t.type==='expense'&&!isCashOut(t));
   const opsRows=rows.filter(t=>isOpsExpense(t));
   const otherExpenseRows=businessExpenseRows.filter(t=>!isOpsExpense(t));
@@ -4910,6 +5268,7 @@ async function downloadMonthlyFinanceReport(){
   const zakatRows=getZakatHistory().filter(z=>String(z.date||'').slice(0,7)===targetMonth);
 
   const totalIncome=sumAmount(incomeRows);
+  const piutangPayTotal=sumAmount(piutangPayRows);
   const firebaseLockIncome=sumAmount(firebaseLockIncomeRows);
   const firebaseLiveIncome=sumAmount(firebaseLiveIncomeRows);
   const manualIncome=sumAmount(manualIncomeRows);
@@ -4923,7 +5282,7 @@ async function downloadMonthlyFinanceReport(){
   const debtBorrow=sumAmount(debtBorrowRows);
   const debtPay=sumAmount(debtPayRows);
   const debtActive=getDebtSummary().active;
-  const saldoBersih=totalIncome-totalExpense;
+  const saldoBersih=totalIncome+piutangPayTotal-totalExpense;
   const cashSetelahPindah=saldoBersih-totalCashOut;
   const laba20=totalIncome*.2;
   const labaBersih20=laba20-totalExpense;
