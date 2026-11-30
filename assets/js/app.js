@@ -1722,6 +1722,7 @@ function resetLocalAfterFullDelete(){
   emergencyFundHistory=[];
   cashDrawerAudits=[];
   receivables=[];
+  salaryTargets=[];
   // auto_debit_settings & expense_categories TIDAK direset agar tetap aktif & tampil
   pendingFirebaseUploads=[];
   firebaseIncomeRows=[];
@@ -1735,12 +1736,19 @@ function resetLocalAfterFullDelete(){
 async function importTransactions(newTransactions){
   // Import hanya mengganti data manual. Data SERVER LOCK tetap dipertahankan.
   await clearManualTransactions();
-  const rows=newTransactions
-    .filter(t=>!isFirebaseUploaded(t))
-    .map(t=>({id:t.id,owner_id:OWNER_ID,date:t.date,description:t.description,amount:t.amount,type:t.type,category_id:t.category_id||null,category_name:t.category_name||''}));
-  if(!rows.length)return;
-  const{error}=await supabaseClient.from('transactions').insert(rows);
-  if(error)throw error;
+  const manualRows=(newTransactions||[]).filter(t=>!isFirebaseUploaded(t));
+  const mapRow=t=>({id:t.id,owner_id:OWNER_ID,date:t.date,description:t.description,amount:t.amount,type:t.type,category_id:t.category_id||null,category_name:t.category_name||''});
+  const isManualIncomeRow=t=>(t.type==='income'&&!isFirebaseUploaded(t)&&!t.__firebasePreview&&!isCashDrawerAdjustmentTx(t));
+  const manualIncomeRows=manualRows.filter(isManualIncomeRow).map(mapRow);
+  const regularTxRows=manualRows.filter(t=>!isManualIncomeRow(t)).map(mapRow);
+  if(regularTxRows.length){
+    const{error}=await supabaseClient.from('transactions').insert(regularTxRows);
+    if(error)throw error;
+  }
+  if(manualIncomeRows.length){
+    const{error}=await supabaseClient.from('manual_incomes').insert(manualIncomeRows);
+    if(error)throw error;
+  }
 }
 function getLocalDateString(date=new Date()){
   // Pakai tanggal WIB agar sama dengan aplikasi kasir Server Pusat utama.
@@ -1783,10 +1791,26 @@ function isTrialServerRecord(t){
     accountType==='dummy'||
     accountType==='trial';
 }
+function isDigitalServerTx(t={}){
+  return Boolean(t&&(t.isPpob===true||t.isZidstore===true||t.provider==='zidstore'||t.type==='ppob'||t.type==='zidstore'||t.category==='ppob'||t.source==='ppob_transaction'||t.source==='zidstore_transaction'));
+}
+/** Menentukan transaksi PPOB/ZidStore yang belum sukses atau belum dibayar agar tidak masuk omset/bonus/auto-cashout. */
+function isUnsettledDigitalServerTx(t={}){
+  if(!isDigitalServerTx(t))return false;
+  const st=String(t.status||'').toLowerCase().trim();
+  const rc=String(t.rc||'').trim();
+  const paySt=String(t.paymentStatus||t.payment_status||'').toLowerCase().trim();
+  const txSucceeded=(st==='sukses'||st==='success'||rc==='00');
+  if(!txSucceeded)return true;
+  return Boolean(paySt&&paySt!=='success');
+}
+function isValidServerPusatTx(t){
+  return Boolean(t&&!isFirebaseRecordDeleted(t)&&!isTrialServerRecord(t)&&!isUnsettledDigitalServerTx(t));
+}
 function normalizeFirebaseRows(rows){
   return (rows||[])
     .map(t=>({...t,dateKey:getFirebaseRecordDateKey(t),amount:Number(t.amount||0)}))
-    .filter(t=>t.dateKey&&!isFirebaseRecordDeleted(t)&&!isTrialServerRecord(t));
+    .filter(t=>t.dateKey&&isValidServerPusatTx(t));
 }
 function wibDayStartMs(date){return new Date(`${date}T00:00:00+07:00`).getTime()}
 function wibDayEndMs(date){return new Date(`${date}T23:59:59+07:00`).getTime()}
@@ -1935,10 +1959,13 @@ function getFirebaseDocKeyForAutoCashOut(t={}){
   ].join('|')).trim();
 }
 function isFirebaseQrisPayment(t={}){
+  const ch=String(t.paymentChannel||t.payment_channel||'').toLowerCase();
+  if(ch==='edc'||ch==='qris_barcode')return true;
+  if(t.qrisOrderId||t.qris_order_id)return true;
   const raw=String(t.paymentMethod||t.payment_method||t.paymentLabel||t.payment_label||t.paymentType||t.payment_type||t.metodePembayaran||t.metode_pembayaran||'').toLowerCase();
   if(!raw)return false;
-  if(/cash|tunai/.test(raw))return false;
-  return /qris|qr\s*is|transfer|bank/.test(raw);
+  if(/cash|tunai/.test(raw)&&!/qris|qr\s*is|transfer|bank|edc/.test(raw))return false;
+  return /qris|qr\s*is|transfer|bank|edc/.test(raw);
 }
 function autoQrisHash(s){
   let h=2166136261;
@@ -1989,7 +2016,7 @@ async function syncFirebaseQrisCashOut(rows,opts={}){
   const candidates=[];
   const seen=new Set();
   (rows||[]).forEach(t=>{
-    if(!t||isFirebaseRecordDeleted(t)||isTrialServerRecord(t)||!isFirebaseQrisPayment(t))return;
+    if(!isValidServerPusatTx(t)||!isFirebaseQrisPayment(t))return;
     const amount=Number(t.amount||0);
     const date=t.dateKey||getFirebaseRecordDateKey(t);
     if(!date||!amount||amount<=0)return;
@@ -2039,7 +2066,7 @@ async function syncFirebaseStaffBonus(date){
     };
     (txRes.data||[]).forEach(r=>{
       const t=r.data||{};
-      if(isFirebaseRecordDeleted(t)||isTrialServerRecord(t))return;
+      if(!isValidServerPusatTx(t))return;
       const group=String(t.bonusGroup||'').toLowerCase();
       const role=String(t.userRole||t.role||'').toLowerCase();
       if(group==='harian'||role==='harian')return;
@@ -3028,18 +3055,20 @@ function normalizeCategoryForBackup(c,i){
 function getBackupPayload(){
   return {
     app:'alfajri-finance',
-    backupVersion:2,
+    backupVersion:3,
     exportedAt:getWibDateTimeString?getWibDateTimeString():new Date().toISOString(),
     owner_id:OWNER_ID,
     transactions:(transactions||[]),
     zakatHistory:getZakatHistory?getZakatHistory():(zakatHistory||[]),
     emergencyFundHistory:getEmergencyFundHistory?getEmergencyFundHistory():(emergencyFundHistory||[]),
     cashDrawerAudits:(cashDrawerAudits||[]).map(normalizeCashDrawerAudit),
-    expenseCategories:(expenseCategories||[]).map(normalizeCategoryForBackup).filter(c=>c.name)
+    expenseCategories:(expenseCategories||[]).map(normalizeCategoryForBackup).filter(c=>c.name),
+    receivables:Array.isArray(receivables)?receivables:[],
+    salaryTargets:Array.isArray(salaryTargets)?salaryTargets:[]
   };
 }
 function openBackupModal(){
-  if(!transactions.length&&!zakatHistory.length&&!(cashDrawerAudits||[]).length&&!(expenseCategories||[]).length){showToast('Data kosong');return}
+  if(!transactions.length&&!zakatHistory.length&&!(cashDrawerAudits||[]).length&&!(expenseCategories||[]).length&&!(receivables||[]).length&&!(salaryTargets||[]).length){showToast('Data kosong');return}
   $('backupOptionModal').classList.remove('hidden')
 }
 function closeBackupModal(){$('backupOptionModal').classList.add('hidden')}
@@ -3049,11 +3078,11 @@ function exportToFile(){
   const payload=getBackupPayload();
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
   a.href=url;a.download=`rocky_backup_${getLocalDateString()}.json`;a.click();URL.revokeObjectURL(url);closeBackupModal();
-  showToast('Backup tersimpan (transaksi + zakat + audit cash fisik + dana darurat + kategori)')
+  showToast('Backup tersimpan (transaksi + zakat + audit cash fisik + piutang + target gaji + kategori)')
 }
 function copyToClipboard(){
   const payload=getBackupPayload();
-  navigator.clipboard.writeText(JSON.stringify(payload)).then(()=>{closeBackupModal();showToast('Data disalin (transaksi + zakat + audit cash fisik + dana darurat + kategori)')}).catch(()=>showToast('Gagal salin'))
+  navigator.clipboard.writeText(JSON.stringify(payload)).then(()=>{closeBackupModal();showToast('Data disalin (transaksi + zakat + audit cash fisik + piutang + target gaji + kategori)')}).catch(()=>showToast('Gagal salin'))
 }
 async function restoreExpenseCategories(importedCategories){
   if(!Array.isArray(importedCategories)||!importedCategories.length){await ensureDefaultExpenseCategories();await loadExpenseCategories();return 0}
@@ -3098,9 +3127,57 @@ async function restoreCashDrawerAudits(importedAudits){
   await loadCashDrawerAudits();
   return rows.length;
 }
+/** Memulihkan daftar piutang (receivables) dari file backup JSON. */
+async function restoreReceivables(importedReceivables){
+  if(!Array.isArray(importedReceivables)||!importedReceivables.length||!supabaseClient)return 0;
+  const rows=importedReceivables
+    .filter(r=>r&&r.name)
+    .map(r=>({
+      ...(r.id?{id:Number(r.id)}:{}),
+      owner_id:OWNER_ID,
+      name:String(r.name||'').trim(),
+      description:String(r.description||''),
+      amount:Number(r.amount||0),
+      paid_amount:Number(r.paid_amount||0),
+      status:String(r.status||'unpaid'),
+      is_auto:Boolean(r.is_auto),
+      auto_month_key:r.auto_month_key||null
+    }));
+  if(!rows.length)return 0;
+  const withId=rows.filter(r=>r.id);
+  const withoutId=rows.filter(r=>!r.id);
+  if(withId.length){
+    const {error}=await supabaseClient.from('receivables').upsert(withId,{onConflict:'id'});
+    if(error)throw error;
+  }
+  if(withoutId.length){
+    const {error}=await supabaseClient.from('receivables').insert(withoutId);
+    if(error)throw error;
+  }
+  await loadReceivables();
+  return rows.length;
+}
+/** Memulihkan daftar target gaji (salary_targets) dari file backup JSON. */
+async function restoreSalaryTargets(importedTargets){
+  if(!Array.isArray(importedTargets)||!importedTargets.length||!supabaseClient)return 0;
+  const rows=importedTargets
+    .filter(s=>s&&s.month_key)
+    .map(s=>({
+      owner_id:OWNER_ID,
+      month_key:String(s.month_key).slice(0,7),
+      target_amount:Math.round(Number(s.target_amount||0)),
+      bonus_saved:Math.round(Number(s.bonus_saved||0)),
+      updated_at:new Date().toISOString()
+    }));
+  if(!rows.length)return 0;
+  const {error}=await supabaseClient.from('salary_targets').upsert(rows,{onConflict:'owner_id,month_key'});
+  if(error)throw error;
+  await loadSalaryTargets();
+  return rows.length;
+}
 async function importFromText(){try{const raw=$('importDataText').value.trim();if(!raw){showToast('Data kosong');return}const parsed=JSON.parse(raw);
-  // Support format baru {transactions,zakatHistory,expenseCategories} dan format lama array transaksi langsung.
-  let importedTx=[], importedZakat=[], importedEmergency=[], importedCategories=[], importedCashDrawer=[];
+  // Support format baru {transactions,zakatHistory,expenseCategories,receivables,salaryTargets} dan format lama array transaksi langsung.
+  let importedTx=[], importedZakat=[], importedEmergency=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[];
   if(Array.isArray(parsed)){
     importedTx=parsed;
   } else if(parsed&&Array.isArray(parsed.transactions)){
@@ -3109,6 +3186,8 @@ async function importFromText(){try{const raw=$('importDataText').value.trim();i
     importedEmergency=Array.isArray(parsed.emergencyFundHistory)?parsed.emergencyFundHistory:[];
     importedCategories=Array.isArray(parsed.expenseCategories)?parsed.expenseCategories:[];
     importedCashDrawer=Array.isArray(parsed.cashDrawerAudits)?parsed.cashDrawerAudits:[];
+    importedReceivables=Array.isArray(parsed.receivables)?parsed.receivables:[];
+    importedSalaryTargets=Array.isArray(parsed.salaryTargets)?parsed.salaryTargets:[];
   } else throw new Error('format');
   importedTx=importedTx.map(t=>({...t,amount:Number(t.amount||0)}));
   const ok=importedTx.every(i=>i.id&&i.date&&i.description&&Number.isFinite(Number(i.amount))&&(i.type==='income'||i.type==='expense'||i.type===DEBT_IN_TYPE||i.type===DEBT_PAY_TYPE));
@@ -3118,9 +3197,11 @@ async function importFromText(){try{const raw=$('importDataText').value.trim();i
   if(importedZakat.length){await saveZakatHistory(importedZakat);}
   if(importedEmergency.length){await saveEmergencyFundHistory(importedEmergency);}
   const cashDrawerCount=await restoreCashDrawerAudits(importedCashDrawer);
-  await loadTransactions();await loadZakatHistory();await loadEmergencyFundHistory();try{await loadCashDrawerAudits();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
+  const recCount=await restoreReceivables(importedReceivables);
+  const salCount=await restoreSalaryTargets(importedSalaryTargets);
+  await loadTransactions();await loadZakatHistory();await loadEmergencyFundHistory();try{await loadCashDrawerAudits();}catch(e){}try{await loadReceivables();}catch(e){}try{await loadSalaryTargets();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
   renderCategorySelects();render();closeImportModal();
-  showToast('Import berhasil'+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(importedEmergency.length?` · ${importedEmergency.length} dana darurat`:``)+(catCount?` · ${catCount} kategori`:``))
+  showToast('Import berhasil'+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(recCount?` · ${recCount} piutang`:``)+(salCount?` · ${salCount} target gaji`:``)+(catCount?` · ${catCount} kategori`:``))
 }catch(e){console.warn('Import gagal:',e);showToast('Format JSON salah / restore gagal')}}
 function showToast(message,duration=2600){const old=document.querySelector('.toast');if(old)old.remove();const t=document.createElement('div');t.className='toast';t.textContent=message;document.body.appendChild(t);setTimeout(()=>t.remove(),duration)}
 
