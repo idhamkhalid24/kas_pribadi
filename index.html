@@ -12,7 +12,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="assets/css/style.css?v=modern-banking-fix11-20260622">
-  <link rel="stylesheet" href="assets/css/new_override.css?v=shrink40-20260712">
+  <link rel="stylesheet" href="assets/css/new_override.css?v=ef-gold-20261203">
 </head>
 <body>
   <!-- ====== MODALS ====== -->
@@ -562,6 +562,15 @@
 
       <div id="goldBuyPreview" class="small" style="background:#fff9df;border:1px solid #efd06c;border-radius:var(--r);padding:10px 12px;margin-bottom:12px;color:#8a5b00;font-weight:800">Isi gram atau nominal untuk hitung otomatis.</div>
 
+      <div class="field" style="margin-bottom:10px">
+        <div style="font-size:11.5px;font-weight:800;color:#8a5b00;margin-bottom:5px">Sumber Dana Pembelian</div>
+        <select id="goldFundingSource" onchange="updateGoldBuyPreview()">
+          <option value="main">Kas / Operasional Utama (potong Saldo Bersih)</option>
+          <option value="emergency_fund">Dana Darurat (tidak potong Kas / Laba)</option>
+        </select>
+        <div id="goldFundingBalanceNote" class="small" style="margin-top:4px;color:var(--blue);font-weight:700"></div>
+      </div>
+
       <details class="gold-manual-details">
         <summary>Harga manual / gram kalau realtime gagal</summary>
         <div class="field">
@@ -590,6 +599,174 @@
     </div>
   </div>
 
+  <!-- Modal Jual Emas -->
+  <div id="goldSellModal" class="modal hidden">
+    <div class="box" style="max-width:420px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px">
+        <div>
+          <h3>Jual Tabungan Emas</h3>
+          <small class="small" style="color:#15803d;font-weight:800;display:block;margin-top:2px">Meliputi semua emas · hasil jual masuk ke Kas Utama</small>
+        </div>
+        <button class="x" style="font-size:26.4px" onclick="closeGoldSellModal()">×</button>
+      </div>
+
+      <div class="gold-preview-card">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+          <span style="font-size:11px;font-weight:900;color:#8a5b00;text-transform:uppercase;letter-spacing:.4px">Sisa Emas Tersedia</span>
+          <b id="goldSellAvailableGram" class="num" style="font-size:18.7px;color:#805300">0 gr</b>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:6px">
+          <span class="small" style="color:#8a5b00;font-weight:700">Acuan Harga Jual / gr</span>
+          <b id="goldSellPricePerGram" class="num" style="color:#805300">Rp 0</b>
+        </div>
+        <div id="goldSellSource" class="small" style="margin-top:4px;color:#8a5b00;font-weight:700">Sumber: -</div>
+      </div>
+
+      <div class="field" style="margin-bottom:10px">
+        <input type="date" id="goldSellDate">
+      </div>
+
+      <div class="gold-buy-shell">
+        <div class="gold-buy-input-card">
+          <div class="gold-buy-input-top">
+            <div id="goldSellMainLabel" class="gold-buy-label">Berat emas dijual</div>
+            <div class="gold-mode-toggle" aria-label="Pilih input gram atau rupiah">
+              <button type="button" id="goldSellModeRupiah" onclick="setGoldSellMode('rupiah')">Rp</button>
+              <button type="button" id="goldSellModeGram" class="active" onclick="setGoldSellMode('gram')">gr</button>
+            </div>
+          </div>
+          <input id="goldSellValue" class="gold-main-input" type="number" min="0" step="0.0001" placeholder="0" inputmode="decimal" oninput="handleGoldSellValueInput()">
+          <div id="goldSellConverted" class="gold-converted-line">Perkiraan hasil Rp 0</div>
+        </div>
+        <div id="goldSellPresetGrid" class="gold-preset-grid"></div>
+      </div>
+
+      <input type="hidden" id="goldSellGram">
+      <input type="hidden" id="goldSellGrossNominal">
+
+      <div id="goldSellPreview" class="small" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:var(--r);padding:10px 12px;margin-bottom:10px;color:#166534;font-weight:800">Isi gram yang dijual. Sisa emas otomatis ikut harga realtime terbaru.</div>
+
+      <details class="gold-manual-details" style="margin-bottom:10px">
+        <summary>Harga jual / potongan toko (opsional)</summary>
+        <div class="field">
+          <div class="small" style="margin-bottom:4px;font-weight:700;color:#8a5b00">Harga jual manual / gram</div>
+          <input type="number" min="0" id="goldSellManualPrice" placeholder="Kosongkan untuk pakai acuan harga realtime" oninput="handleGoldSellValueInput(false)">
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <div class="small" style="margin-bottom:4px;font-weight:700;color:#8a5b00">Potongan / admin jual (Rp)</div>
+          <input type="number" min="0" id="goldSellAdminFee" placeholder="0" value="0" oninput="updateGoldSellPreview()">
+        </div>
+      </details>
+
+      <div class="field" style="margin-bottom:10px">
+        <input type="text" id="goldSellNote" placeholder="Catatan jual emas (opsional)">
+      </div>
+
+      <div class="gold-total-pay" style="background:#f0fdf4;border-color:#86efac">
+        <div>
+          <span style="color:#166534">Masuk Kas Utama</span>
+          <b id="goldSellTotalReceivePreview" class="num" style="color:#15803d">Rp 0</b>
+        </div>
+        <button class="btn" onclick="saveGoldSell()" style="width:auto;min-width:120px;border-radius:999px;background:#15803d">Jual Emas</button>
+      </div>
+
+      <div class="row">
+        <button class="btn secondary" onclick="closeGoldSellModal()">Batal</button>
+        <button class="btn secondary" onclick="refreshGoldPrice(true).then(()=>{renderGoldSellModal();})">Refresh Harga</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Riwayat Tabungan Emas -->
+  <div id="goldHistoryModal" class="modal hidden">
+    <div class="box" style="max-width:440px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+        <div>
+          <h3>Riwayat Tabungan Emas</h3>
+          <small class="small" style="color:#8a5b00;font-weight:700;display:block;margin-top:2px">Tersimpan permanen · aman saat Hapus Data Full</small>
+        </div>
+        <button class="x" style="font-size:26.4px" onclick="closeGoldHistoryModal()">×</button>
+      </div>
+      <div class="grid2" style="margin-bottom:10px">
+        <div class="stat" style="background:#fff9df;border-color:#efd06c"><span>Sisa Emas</span><b id="goldHistRemainGram" class="num" style="color:#805300">0 gr</b></div>
+        <div class="stat" style="background:#fff9df;border-color:#efd06c"><span>Nilai Realtime</span><b id="goldHistRealtimeVal" class="num" style="color:#15803d">Rp 0</b></div>
+        <div class="stat"><span>Total Beli</span><b id="goldHistBoughtGram" class="num">0 gr</b></div>
+        <div class="stat"><span>Total Terjual</span><b id="goldHistSoldGram" class="num">0 gr</b></div>
+      </div>
+      <div id="goldHistoryList" class="list" style="max-height:52vh;overflow-y:auto"></div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn gold" onclick="closeGoldHistoryModal();openGoldBuyModal()">+ Beli</button>
+        <button class="btn" style="background:#15803d" onclick="closeGoldHistoryModal();openGoldSellModal()">Jual</button>
+      </div>
+      <button class="btn secondary" onclick="closeGoldHistoryModal()" style="margin-top:8px">Tutup</button>
+    </div>
+  </div>
+
+  <!-- Modal Riwayat & Kelola Dana Darurat -->
+  <div id="emergencyFundHistoryModal" class="modal hidden">
+    <div class="box" style="max-width:440px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+        <div>
+          <h3>Buku Dana Darurat</h3>
+          <small class="small" style="color:var(--blue);font-weight:700;display:block;margin-top:2px">Tersimpan permanen · aman saat Hapus Data Full</small>
+        </div>
+        <button class="x" style="font-size:26.4px" onclick="closeEmergencyFundHistoryModal()">×</button>
+      </div>
+      <div style="background:var(--blue-light);border:1px solid #bfdbfe;border-radius:var(--r);padding:12px;margin-bottom:10px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="small" style="color:var(--blue);font-weight:800">Saldo Dana Darurat Saat Ini</span>
+          <b id="efModalBalance" class="num" style="font-size:18px;color:var(--blue)">Rp 0</b>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-top:6px;font-size:11.5px;color:#1e40af;font-weight:700">
+          <span>Masuk: <b id="efModalTotalIn" class="num">Rp 0</b></span>
+          <span>Terpakai: <b id="efModalTotalOut" class="num">Rp 0</b></span>
+        </div>
+      </div>
+      <div class="gold-action-grid-4" style="margin-bottom:10px">
+        <button type="button" class="ef-mini-btn primary" onclick="openEmergencySpendExpenseModal()">Pakai Dana Darurat</button>
+        <button type="button" class="ef-mini-btn" onclick="openEmergencyGoldBuyModal()">Beli Emas (DD)</button>
+        <button type="button" class="ef-mini-btn" onclick="openEmergencyTopupModal()">+ Tambah / Saldo Awal</button>
+        <button type="button" class="ef-mini-btn" onclick="closeEmergencyFundHistoryModal();markEmergencyFundSaved()">Nabung 5%</button>
+      </div>
+      <div id="emergencyFundHistoryList" class="list" style="max-height:46vh;overflow-y:auto"></div>
+      <button class="btn secondary" onclick="closeEmergencyFundHistoryModal()" style="margin-top:12px">Tutup</button>
+    </div>
+  </div>
+
+  <!-- Modal Tambah / Saldo Awal Dana Darurat -->
+  <div id="emergencyTopupModal" class="modal hidden">
+    <div class="box" style="max-width:400px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px">
+        <div>
+          <h3>Tambah Dana Darurat</h3>
+          <small class="small" style="color:var(--blue);font-weight:700;display:block;margin-top:2px">Catat setoran manual atau saldo simpanan awal</small>
+        </div>
+        <button class="x" style="font-size:26.4px" onclick="closeEmergencyTopupModal()">×</button>
+      </div>
+      <div class="field">
+        <input type="date" id="efTopupDate">
+      </div>
+      <div class="field">
+        <select id="efTopupMode">
+          <option value="saldo_awal">Saldo Awal / Cash Terpisah (TIDAK potong Kas Utama hari ini)</option>
+          <option value="from_main">Ambil dari Kas Utama (potong Saldo Bersih)</option>
+        </select>
+      </div>
+      <div class="field amount-wrap">
+        <input type="number" inputmode="decimal" id="efTopupAmount" placeholder="Nominal (dalam ribuan, cth 500 = 500rb)" oninput="$('efTopupPreview').innerText=this.value?formatRupiah(getActualAmount(this.value)):''">
+        <span id="efTopupPreview" class="preview"></span>
+      </div>
+      <div class="field">
+        <input type="text" id="efTopupDesc" placeholder="Keterangan (opsional)">
+      </div>
+      <div class="row">
+        <button class="btn secondary" onclick="closeEmergencyTopupModal()">Batal</button>
+        <button class="btn" style="background:var(--blue)" onclick="saveEmergencyTopup()">Simpan</button>
+      </div>
+      <p class="small" style="margin-top:10px;text-align:center">Nominal otomatis dikali 1.000</p>
+    </div>
+  </div>
+
   <!-- Modal Input Transaksi -->
   <div id="transactionModal" class="modal hidden">
     <div class="box">
@@ -606,6 +783,13 @@
       <div class="field amount-wrap">
         <input type="number" inputmode="decimal" enterkeyhint="done" id="amount" placeholder="Nominal" oninput="handleSmartAmount(this)">
         <span id="liveAmountPreview" class="preview"></span>
+      </div>
+      <div id="expenseFundingField" class="field hidden">
+        <select id="expenseFundingSource" onchange="updateExpenseFundingHint()">
+          <option value="main">Sumber Dana: Kas / Operasional</option>
+          <option value="emergency_fund">Sumber Dana: Dana Darurat</option>
+        </select>
+        <div id="expenseFundingHint" class="small" style="margin-top:4px;font-weight:700;color:var(--ink2)"></div>
       </div>
       <details id="transactionAdvanced" class="advanced-fields">
         <summary>+ Detail lanjutan</summary>
@@ -721,9 +905,14 @@
 
 
       <!-- Total Dana Darurat Terkumpul -->
-      <div id="emergencyFundTotalCard" class="stat" style="margin-bottom:8px;border-color:#bfdbfe;background:var(--blue-light)">
-        <span>Total Dana Darurat Terkumpul</span>
-        <b id="emergencyFundTotalSavedDisplay" class="num" style="color:var(--blue);font-size:16.5px">Rp 0</b>
+      <div id="emergencyFundTotalCard" class="stat" onclick="openEmergencyFundHistoryModal()" style="cursor:pointer;margin-bottom:8px;border-color:#bfdbfe;background:var(--blue-light)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%">
+          <div>
+            <span>Saldo Dana Darurat Terkumpul</span>
+            <div id="emergencyFundTotalBreakdown" class="small" style="margin-top:2px;color:#1e40af;font-weight:700">Tap untuk riwayat, pakai, atau tambah saldo</div>
+          </div>
+          <b id="emergencyFundTotalSavedDisplay" class="num" style="color:var(--blue);font-size:16.5px">Rp 0</b>
+        </div>
       </div>
 
       <!-- Harga Emas Real-Time -->
@@ -733,6 +922,7 @@
             <div class="gold-live-title">Harga Emas Indonesia</div>
             <div id="goldPricePerGram" class="gold-live-price num">Memuat...</div>
             <div id="goldPriceInfo" class="small" style="margin-top:4px;color:#8a5b00;font-weight:800">Realtime · Rupiah / gram</div>
+            <div id="goldHeroSummary" class="small" style="margin-top:3px;color:#6b4400;font-weight:800">Sisa emas: 0 gr · Rp 0</div>
           </div>
           <div class="gold-live-actions" onclick="event.stopPropagation()">
             <span id="goldPriceStatus" class="gold-live-badge">LIVE</span>
@@ -740,24 +930,32 @@
         </div>
         <div class="home-section-body">
           <div class="gold-home-tabs">
-            <button id="goldHomeTab-buy" class="active" type="button" onclick="setGoldHomeTab('buy')">Beli</button>
-            <button id="goldHomeTab-history" type="button" onclick="setGoldHomeTab('history')">Riwayat</button>
-            <button id="goldHomeTab-calc" type="button" onclick="setGoldHomeTab('calc')">Kalkulasi</button>
+            <button id="goldHomeTab-buy" class="active" type="button" onclick="setGoldHomeTab('buy')">Aksi</button>
+            <button id="goldHomeTab-history" type="button" onclick="setGoldHomeTab('history')">Ringkasan</button>
+            <button id="goldHomeTab-calc" type="button" onclick="setGoldHomeTab('calc')">Nilai Realtime</button>
           </div>
           <div id="goldPanel-buy" class="gold-home-panel active">
-            <div class="panel-action-row">
-              <button class="gold-live-mini-btn" onclick="refreshGoldPrice(true)" type="button">Refresh Harga</button>
+            <div class="gold-action-grid-4">
               <button class="gold-live-mini-btn buy" onclick="openGoldBuyModal()" type="button">Beli Emas</button>
+              <button class="gold-live-mini-btn sell" onclick="openGoldSellModal()" type="button">Jual Emas</button>
+              <button class="gold-live-mini-btn" onclick="openGoldHistoryModal()" type="button">Riwayat Emas</button>
+              <button class="gold-live-mini-btn" onclick="refreshGoldPrice(true)" type="button">Refresh Harga</button>
             </div>
           </div>
         <div id="goldPanel-history" class="gold-live-breakdown gold-home-panel">
+          <div class="gold-live-box"><span>Sisa Emas</span><b id="goldRemainGramHist">0 gr</b></div>
+          <div class="gold-live-box"><span>Nilai Realtime</span><b id="goldRealtimeValueHist">Rp 0</b></div>
           <div class="gold-live-box"><span>Total Beli Emas</span><b id="goldTotalAmount">Rp 0</b></div>
-          <div class="gold-live-box"><span>Gram Tercatat</span><b id="goldTotalGram">0 gr</b></div>
-          <div class="gold-live-box"><span>Total Terpotong</span><b id="goldTotalPaid">Rp 0</b></div>
+          <div class="gold-live-box"><span>Gram Terbeli / Terjual</span><b id="goldTotalGram">0 gr</b></div>
+          <div class="gold-live-box"><span>Terpotong Kas Utama</span><b id="goldTotalPaid">Rp 0</b></div>
+          <div class="gold-live-box"><span>Hasil Jual ke Kas</span><b id="goldTotalSoldAmount">Rp 0</b></div>
         </div>
           <div id="goldPanel-calc" class="gold-home-panel">
-            <div class="gold-live-box spotlight"><span>Gram Saat Ini</span><b id="goldCurrentGram">0 gr</b></div>
-        <div id="goldGramCalcInfo" class="small" style="margin-top:8px;color:#8a5b00;font-weight:800">Gram Saat Ini = Total Beli Emas ÷ harga emas sekarang.</div>
+            <div class="gold-live-breakdown" style="padding-top:0;border-top:none">
+              <div class="gold-live-box spotlight"><span>Sisa Emas Saat Ini</span><b id="goldCurrentGram">0 gr</b></div>
+              <div class="gold-live-box spotlight"><span>Nilai Sisa Realtime</span><b id="goldRealtimeValue">Rp 0</b></div>
+            </div>
+        <div id="goldGramCalcInfo" class="small" style="margin-top:8px;color:#8a5b00;font-weight:800">Nilai sisa = Sisa gram × harga emas sekarang.</div>
           </div>
         </div>
       </div>
@@ -854,6 +1052,7 @@
           </div>
           <div class="section-action-stack" onclick="event.stopPropagation()">
             <button id="payEmergencyFundBtn" class="btn" style="width:auto;min-width:90px;padding:10px;background:var(--blue)" onclick="markEmergencyFundSaved()">Nabung</button>
+            <button class="ef-mini-btn" type="button" onclick="openEmergencyFundHistoryModal()">Riwayat / Pakai</button>
           </div>
         </div>
         <div class="home-section-body">
@@ -1058,7 +1257,7 @@
           <span class="lock-badge" style="background:var(--red-light);color:var(--red);border-color:#ffd7d0">PIN</span>
         </div>
         <button class="btn red" onclick="requestFullReset()">Hapus Semua Data Full</button>
-        <div class="small" style="margin-top:6px;color:var(--red);font-weight:700">Yang TIDAK dihapus: auto_debit_settings, expense_categories, serta Hutang Uang &amp; Buku Piutang yang BELUM LUNAS (yang sudah lunas ikut dibersihkan).</div>
+        <div class="small" style="margin-top:6px;color:var(--red);font-weight:700">Yang TIDAK dihapus: Dana Darurat, Tabungan Emas, auto_debit_settings, expense_categories, serta Hutang Uang &amp; Buku Piutang yang BELUM LUNAS (yang sudah lunas ikut dibersihkan).</div>
       </div>
 
       <div class="card">
@@ -1255,6 +1454,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=ppob-backup-20261130_05"></script>
+<script src="assets/js/app.js?v=ef-gold-20261203"></script>
 </body>
 </html>

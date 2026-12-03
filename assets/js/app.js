@@ -9,13 +9,15 @@ const SERVER_PUSAT_URL='https://ismjupxoiywttkrekmfg.supabase.co';
 const SERVER_PUSAT_ANON_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlzbWp1cHhvaXl3dHRrcmVrbWZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkyNzc4MDEsImV4cCI6MjA5NDg1MzgwMX0.WVwqEdkPQ_x9NWR8QXTm85mIAvN8d9V2FaMJ2NiAMC0';
 let serverPusatClient=null;
 const CASH_DRAWER_TABLE='cash_drawer_audits';
+const EMERGENCY_FUND_TABLE='emergency_fund_entries';
+const GOLD_PURCHASES_TABLE='gold_purchases';
 const ROCKY_STAFF_NOTIFY_WORKER_BASE_URL='https://rocky-notif.pages.dev';
 const ROCKY_STAFF_NOTIFY_CASH_DRAWER_URL=ROCKY_STAFF_NOTIFY_WORKER_BASE_URL+'/notify-cash-drawer-status';
 const ROCKY_STAFF_NOTIFY_SECRET='rockyNotifRahasia2026';
 
-let supabaseClient=null,transactions=[],zakatHistory=[],emergencyFundHistory=[],expenseCategories=[],cashDrawerAudits=[],receivables=[],currentFilter='today',currentFinanceReportFilter='month',pendingAction=null,currentPage='home';
+let supabaseClient=null,transactions=[],zakatHistory=[],emergencyFundHistory=[],goldPurchases=[],expenseCategories=[],cashDrawerAudits=[],receivables=[],currentFilter='today',currentFinanceReportFilter='month',pendingAction=null,currentPage='home';
 let autoDebitSettings={enabled:false,amount:0,last_run_date:null};
-let firebaseDb=null,firebaseUnsub=null,todayFirebaseUnsub=null,firebaseUploadDate='',firebaseIncomeRows=[],firebaseIncomeTotal=0,todayFirebaseIncomeRows=[],todayFirebaseIncomeTotal=0,pendingFirebaseUploads=[],monthValidityBusy=false,emergencyFundTableReady=false,cashDrawerTableReady=false;
+let firebaseDb=null,firebaseUnsub=null,todayFirebaseUnsub=null,firebaseUploadDate='',firebaseIncomeRows=[],firebaseIncomeTotal=0,todayFirebaseIncomeRows=[],todayFirebaseIncomeTotal=0,pendingFirebaseUploads=[],monthValidityBusy=false,emergencyFundTableReady=false,goldTableReady=false,cashDrawerTableReady=false;
 const HISTORY_PAGE_SIZE=15;
 let historyVisibleCount=HISTORY_PAGE_SIZE,currentGoldHomeTab='buy',currentCashDrawerFilter='today',cashDrawerEditingId=null;
 function $(id){return document.getElementById(id)}
@@ -52,7 +54,7 @@ async function loadReceivables() {
     console.warn('loadReceivables err:', e);
   }
 }
-async function refreshApp(){if(kasRefreshBusy)return;kasRefreshBusy=true;showToast('Menyinkronkan data...',2000);await Promise.all([loadTransactions(),loadZakatHistory(),loadEmergencyFundHistory(),loadExpenseCategories(),loadCashDrawerAudits(),loadSalaryTargets(),loadReceivables()]);await checkAndCreateMissingFirebaseUsers();checkEmergencyFundAlerts();checkZakatAlerts();checkCashDrawerMinusAlert();await Promise.all([refreshFirebaseIncome(),refreshTodayFirebaseIncome()]);render();kasRefreshBusy=false;showToast('Data diperbarui')}
+async function refreshApp(){if(kasRefreshBusy)return;kasRefreshBusy=true;showToast('Menyinkronkan data...',2000);await Promise.all([loadTransactions(),loadZakatHistory(),loadEmergencyFundHistory(),loadGoldPurchases(),loadExpenseCategories(),loadCashDrawerAudits(),loadSalaryTargets(),loadReceivables()]);await migrateLegacyEmergencyAndGoldFromTransactions();await checkAndCreateMissingFirebaseUsers();checkEmergencyFundAlerts();checkZakatAlerts();checkCashDrawerMinusAlert();await Promise.all([refreshFirebaseIncome(),refreshTodayFirebaseIncome()]);render();kasRefreshBusy=false;showToast('Data diperbarui')}
 
 async function refreshKasApp(){
   if(kasRefreshBusy)return;
@@ -64,6 +66,9 @@ async function refreshKasApp(){
   if(sb){sb.style.background='#e0f2fe';sb.style.color='#0369a1';}
   try{
     await loadTransactions();
+    try{await loadEmergencyFundHistory();}catch(e){console.warn('Refresh Dana Darurat gagal:',e)}
+    try{await loadGoldPurchases();}catch(e){console.warn('Refresh Tabungan Emas gagal:',e)}
+    await migrateLegacyEmergencyAndGoldFromTransactions();
     try{await loadCashDrawerAudits();}catch(e){console.warn('Refresh audit cash fisik gagal:',e)}
     try{await loadExpenseCategories();}catch(e){console.warn('Refresh kategori gagal:',e)}
     try{await loadZakatHistory();}catch(e){console.warn('Refresh zakat gagal:',e)}
@@ -174,12 +179,13 @@ function focusTransactionAmountInput(opts={}){
 }
 function openTransactionModal(opts={}){
   const isFab=!!(opts&&opts.fromFab);
-  const inputDate=$('inputDate'),type=$('type'),adv=$('transactionAdvanced'),modal=$('transactionModal'),desc=$('description');
+  const inputDate=$('inputDate'),type=$('type'),adv=$('transactionAdvanced'),modal=$('transactionModal'),desc=$('description'),fsEl=$('expenseFundingSource');
   if(inputDate)inputDate.value=getLocalDateString();
   // Khusus tombol FAB + Transaksi: langsung terbuka penuh seperti gambar pertama.
   // Detail lanjutan otomatis tampil, tipe otomatis Pengeluaran, kategori langsung muncul,
   // jadi tidak perlu klik Detail lanjutan dulu.
-  if(isFab&&type)type.value='expense';
+  if((isFab||opts.fundingSource==='emergency_fund'||opts.type==='expense')&&type)type.value='expense';
+  if(fsEl)fsEl.value=opts.fundingSource==='emergency_fund'?'emergency_fund':'main';
   if(adv)adv.open=!!isFab;
   if(desc)try{desc.blur();}catch(e){}
   renderCategorySelects();
@@ -203,8 +209,10 @@ const ZAKAT_PREFIX='[ZAKAT:';
 const EMERGENCY_CATEGORY_NAME='Dana Darurat';
 const EMERGENCY_RATE=0.05;
 const EMERGENCY_PREFIX='[DANA_DARURAT:';
+const EMERGENCY_FUNDED_PREFIX='[SUMBER:DANA_DARURAT] ';
 const GOLD_CATEGORY_NAME='Tabungan Emas';
 const GOLD_PREFIX='[EMAS:BELI:';
+const GOLD_SELL_PREFIX='[EMAS:JUAL:';
 const CASH_DRAWER_ADJ_PREFIX='[SELISIH_LACI:';
 const CASH_DRAWER_MINUS_CATEGORY_NAME='Selisih Kas Minus';
 const CASH_DRAWER_PLUS_CATEGORY_NAME='Selisih Kas Lebih';
@@ -231,7 +239,33 @@ let goldPriceState={price:0,buyback:0,source:'',recordedDate:'',updatedAt:'',cac
 let goldPriceBusy=false;
 let goldBuySyncing=false;
 let goldBuyMode='gram';
+let goldSellSyncing=false;
+let goldSellMode='gram';
+const GOLD_LOCAL_BACKUP_KEY='kas_tabungan_emas_v1';
 const EMERGENCY_HISTORY_ID_OFFSET=7000000000000;
+function isMissingTableError(err){
+  if(!err)return false;
+  const code=String(err.code||'');
+  const msg=String(err.message||err.details||'');
+  return code==='42P01'||code==='PGRST205'||/could not find the table|relation .* does not exist/i.test(msg);
+}
+function extractMetaTagId(desc,tag){
+  const re=new RegExp(`(?:\\[${tag}:|\\|${tag}:)(\\d+)`,'i');
+  const m=String(desc||'').match(re);
+  return m?(Number(m[1])||null):null;
+}
+function isEmergencyFundedTx(t={}){
+  return !!(t&&t.type==='expense'&&String(t.description||'').includes(EMERGENCY_FUNDED_PREFIX));
+}
+function cleanEmergencyFundedDesc(desc){
+  return String(desc||'')
+    .replace(/\[SUMBER:DANA_DARURAT\]\s*/gi,'')
+    .replace(/\[(?:EF|GP):[^\]]+\]\s*/gi,'')
+    .trim();
+}
+function isGoldSellTx(t={}){
+  return !!(t&&t.type==='income'&&String(t.description||'').includes(GOLD_SELL_PREFIX));
+}
 function normalizeCategoryRecord(r={}){return {id:Number(r.id)||Date.now(),owner_id:r.owner_id||OWNER_ID,name:String(r.name||'').trim(),sort_order:Number(r.sort_order||0),created_at:r.created_at||''}}
 function sortExpenseCategories(){expenseCategories=(expenseCategories||[]).filter(c=>c&&c.name).sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0)||String(a.name).localeCompare(String(b.name),'id'))}
 function getCategoryById(id){return (expenseCategories||[]).find(c=>String(c.id)===String(id))||null}
@@ -368,14 +402,18 @@ function getExpenseCategoryChip(t={}){
 function isGoldPurchaseTx(t={}){
   const desc=String(t&&t.description||'');
   const cat=String(t&&t.category_name||'');
-  return !!(t&&t.type==='expense'&&(desc.startsWith(GOLD_PREFIX)||cat.toLowerCase()===GOLD_CATEGORY_NAME.toLowerCase()));
+  return !!(t&&t.type==='expense'&&(desc.includes(GOLD_PREFIX)||cat.toLowerCase()===GOLD_CATEGORY_NAME.toLowerCase()));
 }
 function cleanGoldDesc(desc){
-  return String(desc||'Beli emas').replace(/^\[EMAS:BELI:[^\]]+\]\s*/,'').trim()||'Beli emas';
+  return String(desc||'Emas')
+    .replace(/\[SUMBER:DANA_DARURAT\]\s*/gi,'')
+    .replace(/\[EMAS:(?:BELI|JUAL):[^\]]+\]\s*/gi,'')
+    .replace(/\[(?:EF|GP):[^\]]+\]\s*/gi,'')
+    .trim()||'Tabungan Emas';
 }
 function getGoldGramFromTx(t={}){
   const desc=String(t&&t.description||'');
-  const m=desc.match(/^\[EMAS:BELI:([0-9.,]+)GR/i);
+  const m=desc.match(/\[EMAS:(?:BELI|JUAL):([0-9.,]+)GR/i);
   if(!m)return 0;
   return Number(String(m[1]).replace(',','.'))||0;
 }
@@ -581,14 +619,115 @@ async function refreshGoldPrice(showMsg=false){
     if(showMsg)showToast('Harga emas Pegadaian Tring gagal. Isi harga manual di tombol Beli. Detail: '+(e.message||e),6000);
   }finally{goldPriceBusy=false;}
 }
+function roundGoldGram(n){
+  const v=Number(n||0);
+  return Number.isFinite(v)?Math.round(v*10000)/10000:0;
+}
+function normalizeGoldRecord(r={}){
+  const gram=roundGoldGram(r.gram??0);
+  const price=roundRp(r.price_per_gram??r.pricePerGram??0);
+  const goldAmount=roundRp(r.gold_amount??r.goldAmount??(price>0&&gram>0?gram*price:0));
+  const adminFee=roundRp(r.admin_fee??r.adminFee??0);
+  const totalPay=roundRp(r.total_payment??r.totalPayment??(r.entry_type==='sell'?Math.max(0,goldAmount-adminFee):goldAmount+adminFee));
+  const entryType=String(r.entry_type||r.entryType||'buy').toLowerCase()==='sell'?'sell':'buy';
+  const fundingSource=entryType==='sell'?'main':(String(r.funding_source||r.fundingSource||'main')==='emergency_fund'?'emergency_fund':'main');
+  return {
+    id:Number(r.id)||Date.now(),
+    owner_id:r.owner_id||OWNER_ID,
+    date:String(r.date||getLocalDateString()).slice(0,10),
+    entry_type:entryType,
+    funding_source:fundingSource,
+    gram,
+    price_per_gram:price,
+    gold_amount:goldAmount,
+    admin_fee:adminFee,
+    total_payment:totalPay,
+    description:String(r.description||''),
+    linked_tx_id:Number(r.linked_tx_id??r.linkedTxId??0)||null,
+    linked_emergency_id:Number(r.linked_emergency_id??r.linkedEmergencyId??0)||null,
+    created_at:r.created_at||new Date().toISOString()
+  };
+}
+function persistGoldLocal(rows=goldPurchases){
+  try{localStorage.setItem(GOLD_LOCAL_BACKUP_KEY,JSON.stringify((rows||[]).map(normalizeGoldRecord)))}catch(e){}
+}
+function readGoldLocal(){
+  try{return (JSON.parse(localStorage.getItem(GOLD_LOCAL_BACKUP_KEY)||'[]')||[]).map(normalizeGoldRecord)}catch(e){return[]}
+}
+async function loadGoldPurchases(){
+  if(!supabaseClient){goldPurchases=readGoldLocal();goldTableReady=false;return goldPurchases}
+  const {data,error}=await supabaseClient
+    .from(GOLD_PURCHASES_TABLE)
+    .select('*')
+    .eq('owner_id',OWNER_ID)
+    .order('date',{ascending:false})
+    .order('id',{ascending:false});
+  if(error){
+    if(isMissingTableError(error)){
+      goldTableReady=false;
+      goldPurchases=[];
+      return goldPurchases;
+    }
+    const backup=readGoldLocal();
+    if(backup.length){goldPurchases=backup;return goldPurchases}
+    throw error;
+  }
+  goldTableReady=true;
+  goldPurchases=(data||[]).map(normalizeGoldRecord);
+  persistGoldLocal(goldPurchases);
+  return goldPurchases;
+}
+async function insertGoldPurchaseEntry(entry){
+  const norm=normalizeGoldRecord(entry);
+  const payload={
+    id:norm.id,
+    owner_id:OWNER_ID,
+    date:norm.date,
+    entry_type:norm.entry_type,
+    funding_source:norm.funding_source,
+    gram:norm.gram,
+    price_per_gram:norm.price_per_gram,
+    gold_amount:norm.gold_amount,
+    admin_fee:norm.admin_fee,
+    total_payment:norm.total_payment,
+    description:norm.description,
+    linked_tx_id:norm.linked_tx_id,
+    linked_emergency_id:norm.linked_emergency_id
+  };
+  const {error}=await supabaseClient.from(GOLD_PURCHASES_TABLE).insert(payload);
+  if(error)throw error;
+  goldPurchases=[norm,...(goldPurchases||[]).filter(x=>Number(x.id)!==Number(norm.id))];
+  persistGoldLocal(goldPurchases);
+  return norm;
+}
+async function deleteGoldPurchaseEntryById(id){
+  const {error}=await supabaseClient.from(GOLD_PURCHASES_TABLE).delete().eq('owner_id',OWNER_ID).eq('id',Number(id));
+  if(error)throw error;
+  goldPurchases=(goldPurchases||[]).filter(x=>Number(x.id)!==Number(id));
+  persistGoldLocal(goldPurchases);
+}
 function getGoldSummary(){
+  if(goldTableReady){
+    const all=(goldPurchases||[]).map(normalizeGoldRecord);
+    const buyRows=all.filter(r=>r.entry_type!=='sell');
+    const sellRows=all.filter(r=>r.entry_type==='sell');
+    const totalBoughtGram=roundGoldGram(buyRows.reduce((s,r)=>s+Number(r.gram||0),0));
+    const totalSoldGram=roundGoldGram(sellRows.reduce((s,r)=>s+Number(r.gram||0),0));
+    const remainingGram=Math.max(0,roundGoldGram(totalBoughtGram-totalSoldGram));
+    const totalAmount=roundRp(buyRows.reduce((s,r)=>s+Number(r.gold_amount||0),0));
+    const totalPaidAll=roundRp(buyRows.reduce((s,r)=>s+Number(r.total_payment||0),0));
+    const totalPaidMain=roundRp(buyRows.filter(r=>r.funding_source!=='emergency_fund').reduce((s,r)=>s+Number(r.total_payment||0),0));
+    const totalPaidEmergency=roundRp(buyRows.filter(r=>r.funding_source==='emergency_fund').reduce((s,r)=>s+Number(r.total_payment||0),0));
+    const totalSoldAmount=roundRp(sellRows.reduce((s,r)=>s+Number(r.total_payment||0),0));
+    return {rows:all,buyRows,sellRows,totalBoughtGram,totalSoldGram,remainingGram,totalGram:remainingGram,totalAmount,totalPaid:totalPaidMain,totalPaidAll,totalPaidMain,totalPaidEmergency,totalSoldAmount};
+  }
   const rows=(transactions||[]).filter(isGoldPurchaseTx);
-  // Total Beli Emas dihitung dari nominal emas saja, admin tidak ikut.
-  // Total Terpotong tetap memakai amount transaksi karena itulah uang yang keluar dari Saldo Bersih.
   const totalAmount=rows.reduce((s,t)=>s+getGoldPurchaseAmountFromTx(t),0);
-  const totalPaid=rows.reduce((s,t)=>s+Number(t.amount||0),0);
-  const totalGram=rows.reduce((s,t)=>s+getGoldGramFromTx(t),0);
-  return {rows,totalAmount,totalPaid,totalGram};
+  const totalPaidAll=rows.reduce((s,t)=>s+Number(t.amount||0),0);
+  const totalPaidMain=rows.filter(t=>!isEmergencyFundedTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
+  const totalPaidEmergency=rows.filter(isEmergencyFundedTx).reduce((s,t)=>s+Number(t.amount||0),0);
+  const totalBoughtGram=roundGoldGram(rows.reduce((s,t)=>s+getGoldGramFromTx(t),0));
+  return {rows:[],buyRows:[],sellRows:[],totalBoughtGram,totalSoldGram:0,remainingGram:totalBoughtGram,totalGram:totalBoughtGram,totalAmount,totalPaid:totalPaidMain,totalPaidAll,totalPaidMain,totalPaidEmergency,totalSoldAmount:0};
 }
 function renderGoldSection(){
   const state=goldPriceState&&Number(goldPriceState.price)>0?goldPriceState:restoreGoldPriceCache();
@@ -606,12 +745,27 @@ function renderGoldSection(){
     statusEl.innerText=state&&state.price?(state.manual?'MANUAL':(state.cached?'CACHE':'LIVE')):'OFF';
   }
   const activePrice=getActiveGoldPrice();
-  const currentGram=activePrice>0&&summary.totalAmount>0?summary.totalAmount/activePrice:summary.totalGram;
-  if($('goldCurrentGram'))$('goldCurrentGram').innerText=formatGoldGram(currentGram);
-  if($('goldTotalGram'))$('goldTotalGram').innerText=formatGoldGram(summary.totalGram);
+  const remainingGram=Number(summary.remainingGram||0);
+  const realtimeValue=activePrice>0&&remainingGram>0?roundRp(remainingGram*activePrice):0;
+  if($('goldHeroSummary')){
+    $('goldHeroSummary').innerText=goldTableReady
+      ? `Sisa: ${formatGoldGram(remainingGram)} · Nilai realtime ${activePrice>0?formatRupiah(realtimeValue):'menunggu harga'}`
+      : 'Tabel gold_purchases belum dibuat di Supabase — jalankan SQL dulu';
+  }
+  if($('goldCurrentGram'))$('goldCurrentGram').innerText=formatGoldGram(remainingGram);
+  if($('goldRealtimeValue'))$('goldRealtimeValue').innerText=formatRupiah(realtimeValue);
+  if($('goldRemainGramHist'))$('goldRemainGramHist').innerText=formatGoldGram(remainingGram);
+  if($('goldRealtimeValueHist'))$('goldRealtimeValueHist').innerText=formatRupiah(realtimeValue);
+  if($('goldTotalGram'))$('goldTotalGram').innerText=`${formatGoldGram(summary.totalBoughtGram)} / ${formatGoldGram(summary.totalSoldGram)}`;
   if($('goldTotalAmount'))$('goldTotalAmount').innerText=formatRupiah(summary.totalAmount);
-  if($('goldTotalPaid'))$('goldTotalPaid').innerText=formatRupiah(summary.totalPaid||summary.totalAmount);
-  if($('goldGramCalcInfo'))$('goldGramCalcInfo').innerText=activePrice>0?`Gram Saat Ini = ${formatRupiah(summary.totalAmount)} ÷ ${formatRupiah(activePrice)} = ${formatGoldGram(currentGram)}`:'Gram Saat Ini menunggu harga emas terbaru.';
+  if($('goldTotalPaid'))$('goldTotalPaid').innerText=formatRupiah(summary.totalPaidMain);
+  if($('goldTotalSoldAmount'))$('goldTotalSoldAmount').innerText=formatRupiah(summary.totalSoldAmount);
+  if($('goldGramCalcInfo')){
+    const efNote=summary.totalPaidEmergency>0?` · Beli pakai Dana Darurat: ${formatRupiah(summary.totalPaidEmergency)}`:'';
+    $('goldGramCalcInfo').innerText=activePrice>0
+      ? `Sisa ${formatGoldGram(remainingGram)} × ${formatRupiah(activePrice)} = ${formatRupiah(realtimeValue)}${efNote}`
+      : `Sisa emas = ${formatGoldGram(remainingGram)}. Nilai realtime menunggu harga emas terbaru.${efNote}`;
+  }
   if($('goldManualPrice')&&state&&state.manual&&!$('goldManualPrice').value)$('goldManualPrice').value=String(Math.round(state.price));
   if($('goldBuyPricePerGram'))$('goldBuyPricePerGram').innerText=activePrice?formatRupiah(activePrice):'Rp 0';
   if($('goldBuyPriceInfo'))$('goldBuyPriceInfo').innerText=activePrice?`Harga ${formatRupiah(activePrice)} / gram`:'Harga emas belum tersedia';
@@ -619,6 +773,7 @@ function renderGoldSection(){
     if(activePrice&&Number($('goldManualPrice')?.value||0)>0)$('goldBuySource').innerText='Sumber: Harga manual kamu';
     else $('goldBuySource').innerText=state&&state.price?`Sumber: ${state.source||'-'}${state.cached?' (cache terakhir)':''}${state.manual?' (manual)':''}`:'Sumber: -';
   }
+  updateGoldBuyPreview();
 }
 function getGoldMinGram(){return 0.01}
 function getGoldPresetValues(){
@@ -697,10 +852,11 @@ function handleGoldBuyValueInput(markPreset=true){
   if(markPreset)setGoldPresetActive(val);
   updateGoldBuyPreview();
 }
-function openGoldBuyModal(){
-  const main=$('goldBuyValue'),gram=$('goldBuyGram'),nom=$('goldBuyNominal'),manual=$('goldManualPrice'),prev=$('goldBuyPreview'),nomPrev=$('goldBuyNominalPreview');
+function openGoldBuyModal(opts={}){
+  const main=$('goldBuyValue'),gram=$('goldBuyGram'),nom=$('goldBuyNominal'),manual=$('goldManualPrice'),prev=$('goldBuyPreview'),nomPrev=$('goldBuyNominalPreview'),fsEl=$('goldFundingSource');
   goldBuyMode='gram';
   if(main)main.value='';if(gram)gram.value='';if(nom)nom.value='';if(nomPrev)nomPrev.innerText='';
+  if(fsEl)fsEl.value=opts&&opts.fundingSource==='emergency_fund'?'emergency_fund':'main';
   if(manual){
     const saved=getSavedManualGoldPrice();
     manual.value=saved>0?String(saved):'';
@@ -710,6 +866,10 @@ function openGoldBuyModal(){
   $('goldBuyModal').classList.remove('hidden');
   if(!goldPriceState.price||goldPriceState.manual)refreshGoldPrice(false).then(()=>{renderGoldBuyMode();handleGoldBuyValueInput(false);}).catch(()=>{});
   setTimeout(()=>{if(main)main.focus();},80);
+}
+function openEmergencyGoldBuyModal(){
+  closeEmergencyFundHistoryModal();
+  openGoldBuyModal({fundingSource:'emergency_fund'});
 }
 function closeGoldBuyModal(){$('goldBuyModal').classList.add('hidden')}
 function handleGoldManualPriceInput(){
@@ -735,14 +895,26 @@ function syncGoldBuyFromNominal(){
 }
 function updateGoldBuyPreview(){
   const price=Number(getActiveGoldPrice()||0),gram=Number($('goldBuyGram')?.value||0),nominal=Number($('goldBuyNominal')?.value||0);
+  const fundingSource=$('goldFundingSource')?.value==='emergency_fund'?'emergency_fund':'main';
+  const efBalance=getEmergencyFundTotalSavedAll();
   const amount=nominal>0?Math.round(nominal):(price>0&&gram>0?Math.round(gram*price):0);
   const adminFee=amount>0?GOLD_ADMIN_FEE:0;
   const totalPayment=amount+adminFee;
   const finalGram=gram>0?gram:(price>0&&amount>0?amount/price:0);
-  const prev=$('goldBuyPreview'),nomPrev=$('goldBuyNominalPreview'),converted=$('goldBuyConverted'),total=$('goldTotalPaymentPreview'),fee=$('goldAdminFeePreview');
+  const prev=$('goldBuyPreview'),nomPrev=$('goldBuyNominalPreview'),converted=$('goldBuyConverted'),total=$('goldTotalPaymentPreview'),fee=$('goldAdminFeePreview'),balNote=$('goldFundingBalanceNote');
   if(nomPrev)nomPrev.innerText=amount?formatRupiah(amount):'';
   if(fee)fee.innerText=formatRupiah(GOLD_ADMIN_FEE);
   if(total)total.innerText=amount?formatRupiah(totalPayment):'Rp 0';
+  if(balNote){
+    if(fundingSource==='emergency_fund'){
+      const kurang=totalPayment>efBalance;
+      balNote.style.color=kurang?'var(--red)':'var(--blue)';
+      balNote.innerText=`Saldo Dana Darurat tersedia: ${formatRupiah(efBalance)}${kurang?` (KURANG ${formatRupiah(totalPayment-efBalance)})`:' · Tidak memotong Saldo Bersih / Laba'}`;
+    }else{
+      balNote.style.color='var(--ink2)';
+      balNote.innerText='Akan memotong Kas Utama (Saldo Bersih & Laba).';
+    }
+  }
   if(converted){
     if(goldBuyMode==='rupiah')converted.innerText=`Berat emas ${finalGram?formatGoldGram(finalGram):'0 gr'}`;
     else converted.innerText=`Nominal Pembelian ${amount?formatRupiah(amount):'Rp 0'}`;
@@ -751,7 +923,8 @@ function updateGoldBuyPreview(){
     if(!price)prev.innerText='Harga emas belum tersedia. Refresh harga atau isi harga manual / gram.';
     else if(!amount)prev.innerText=`Isi gram atau nominal. Setiap pembelian otomatis kena biaya admin ${formatRupiah(GOLD_ADMIN_FEE)}.`;
     else if(finalGram<getGoldMinGram())prev.innerText=`Minimal pembelian ${formatGoldGram(getGoldMinGram())}. Saat ini ${formatGoldGram(finalGram)}.`;
-    else prev.innerText=`Akan beli ${formatGoldGram(finalGram)} senilai ${formatRupiah(amount)} + admin ${formatRupiah(GOLD_ADMIN_FEE)}. Total terpotong ${formatRupiah(totalPayment)}.`;
+    else if(fundingSource==='emergency_fund')prev.innerText=`Akan beli ${formatGoldGram(finalGram)} (${formatRupiah(amount)} + admin ${formatRupiah(GOLD_ADMIN_FEE)} = ${formatRupiah(totalPayment)}) dari Dana Darurat. Tetap muncul di Riwayat, TIDAK memotong Kas/Laba.`;
+    else prev.innerText=`Akan beli ${formatGoldGram(finalGram)} senilai ${formatRupiah(amount)} + admin ${formatRupiah(GOLD_ADMIN_FEE)}. Total terpotong Kas Utama ${formatRupiah(totalPayment)}.`;
   }
 }
 async function getGoldExpenseCategory(){
@@ -769,25 +942,334 @@ async function saveGoldPurchase(){
   const price=Number(getActiveGoldPrice()||0);
   const gramInput=Number($('goldBuyGram')?.value||0);
   const nominalInput=Number($('goldBuyNominal')?.value||0);
+  const fundingSource=$('goldFundingSource')?.value==='emergency_fund'?'emergency_fund':'main';
   const goldAmount=Math.round(nominalInput>0?nominalInput:(price>0&&gramInput>0?gramInput*price:0));
   const adminFee=goldAmount>0?GOLD_ADMIN_FEE:0;
   const totalPayment=goldAmount+adminFee;
-  const gram=gramInput>0?gramInput:(price>0&&goldAmount>0?goldAmount/price:0);
+  const gram=roundGoldGram(gramInput>0?gramInput:(price>0&&goldAmount>0?goldAmount/price:0));
   if(!price){showToast('Harga emas belum tersedia. Klik Refresh atau isi harga manual / gram.');return;}
   if(!goldAmount||goldAmount<=0){showToast('Isi gram atau nominal emas dulu');return;}
   if(gram<getGoldMinGram()){showToast('Minimal pembelian emas 0,0100 gr');return;}
+  if(!goldTableReady){await loadGoldPurchases().catch(()=>{});}
+  if(!goldTableReady){showToast('Tabel gold_purchases belum ada di Supabase. Jalankan file SQL dulu.',6000);return;}
+  if(fundingSource==='emergency_fund'){
+    if(!emergencyFundTableReady){await loadEmergencyFundHistory().catch(()=>{});}
+    if(!emergencyFundTableReady){showToast('Tabel emergency_fund_entries belum ada di Supabase. Jalankan file SQL dulu.',6000);return;}
+    const efBal=getEmergencyFundTotalSavedAll();
+    if(totalPayment>efBal){showToast(`Saldo Dana Darurat cuma ${formatRupiah(efBal)}, kurang untuk ${formatRupiah(totalPayment)}`,5000);return;}
+  }
   const manualNow=Number($('goldManualPrice')?.value||0)||0;
   if(manualNow>0){saveManualGoldPrice(manualNow);goldPriceState=buildGoldState(manualNow,'Harga Manual','',{manual:true})||goldPriceState;}
+  const baseId=Date.now()+88;
+  const goldId=baseId;
+  const txId=baseId+1;
+  const emId=fundingSource==='emergency_fund'?(baseId+2):null;
+  const today=getLocalDateString();
+  let goldInserted=false,emInserted=false;
   try{
     const cat=await getGoldExpenseCategory();
-    const today=getLocalDateString();
-    const desc=`${GOLD_PREFIX}${Number(gram||0).toFixed(4)}GR@${Math.round(price)}|ADMIN:${adminFee}|EMAS:${goldAmount}] Beli emas ${formatGoldGram(gram)} · emas ${formatRupiah(goldAmount)} · admin ${formatRupiah(adminFee)} · total ${formatRupiah(totalPayment)}`;
-    await saveTransaction({id:Date.now()+88,date:today,description:desc,amount:totalPayment,type:'expense',category_id:cat?Number(cat.id):null,category_name:GOLD_CATEGORY_NAME});
-    await loadTransactions();
+    const baseNote=`Beli emas ${formatGoldGram(gram)} · emas ${formatRupiah(goldAmount)} · admin ${formatRupiah(adminFee)} · total ${formatRupiah(totalPayment)}`;
+    await insertGoldPurchaseEntry({
+      id:goldId,
+      date:today,
+      entry_type:'buy',
+      funding_source:fundingSource,
+      gram,
+      price_per_gram:Math.round(price),
+      gold_amount:goldAmount,
+      admin_fee:adminFee,
+      total_payment:totalPayment,
+      description:baseNote,
+      linked_tx_id:txId,
+      linked_emergency_id:emId
+    });
+    goldInserted=true;
+    if(emId){
+      await insertEmergencyFundEntry({
+        id:emId,
+        date:today,
+        kind:'out',
+        amount:totalPayment,
+        month_key:today.slice(0,7),
+        cutoff_date:'',
+        is_auto_target:false,
+        target_type:'gold',
+        description:baseNote,
+        linked_tx_id:txId,
+        linked_gold_id:goldId
+      });
+      emInserted=true;
+    }
+    const prefixFunded=fundingSource==='emergency_fund'?EMERGENCY_FUNDED_PREFIX:'';
+    const metaTags=`${emId?`|EF:${emId}`:''}|GP:${goldId}`;
+    const desc=`${prefixFunded}${GOLD_PREFIX}${Number(gram||0).toFixed(4)}GR@${Math.round(price)}|ADMIN:${adminFee}|EMAS:${goldAmount}${metaTags}] ${baseNote}`;
+    await saveTransaction({id:txId,date:today,description:desc,amount:totalPayment,type:'expense',category_id:cat?Number(cat.id):null,category_name:GOLD_CATEGORY_NAME});
+    await Promise.all([loadTransactions(),loadGoldPurchases(),loadEmergencyFundHistory()]);
     render();renderCashFisik();renderGoldSection();
     closeGoldBuyModal();
-    showToast(`Beli emas tersimpan: ${formatGoldGram(gram)} / ${formatRupiah(goldAmount)} + admin ${formatRupiah(adminFee)}. Saldo Bersih berkurang ${formatRupiah(totalPayment)}.`);
-  }catch(e){showToast('Gagal simpan beli emas: '+(e.message||e),6000)}
+    if(fundingSource==='emergency_fund'){
+      showToast(`Beli emas pakai Dana Darurat tersimpan: ${formatGoldGram(gram)} (${formatRupiah(totalPayment)}). Dana Darurat berkurang, Kas/Laba aman.`);
+    }else{
+      showToast(`Beli emas tersimpan: ${formatGoldGram(gram)} / ${formatRupiah(goldAmount)} + admin ${formatRupiah(adminFee)}. Saldo Bersih berkurang ${formatRupiah(totalPayment)}.`);
+    }
+  }catch(e){
+    if(emInserted){try{await deleteEmergencyFundEntryById(emId);}catch(_){}}
+    if(goldInserted){try{await deleteGoldPurchaseEntryById(goldId);}catch(_){}}
+    showToast('Gagal simpan beli emas: '+(e.message||e),6000);
+  }
+}
+
+function getActiveGoldSellPrice(){
+  const manual=Number($('goldSellManualPrice')?.value||0)||0;
+  if(manual>0)return Math.round(manual);
+  if(goldPriceState&&Number(goldPriceState.buyback)>0)return Math.round(Number(goldPriceState.buyback));
+  return Math.round(Number(getActiveGoldPrice()||0));
+}
+function renderGoldSellQuickPresets(){
+  const grid=$('goldSellPresetGrid');if(!grid)return;
+  const remain=Number(getGoldSummary().remainingGram||0);
+  if(goldSellMode==='rupiah'){
+    const vals=[100000,250000,500000,1000000];
+    grid.innerHTML=vals.map(v=>`<button type="button" class="gold-preset-btn" onclick="applyGoldSellPreset(${v})">${formatRupiah(v)}</button>`).join('');
+  }else{
+    const vals=[0.01,0.1,0.5,remain].filter((v,i,arr)=>v>0&&arr.findIndex(x=>Math.abs(x-v)<0.00005)===i);
+    grid.innerHTML=vals.map(v=>{
+      const isAll=Math.abs(v-remain)<0.00005&&remain>0;
+      return `<button type="button" class="gold-preset-btn" onclick="applyGoldSellPreset(${v})">${isAll?`Semua (${formatGoldGram(v)})`:formatGoldGram(v)}</button>`;
+    }).join('');
+  }
+}
+function setGoldSellMode(mode){
+  const oldMode=goldSellMode;
+  goldSellMode=mode==='rupiah'?'rupiah':'gram';
+  const input=$('goldSellValue');
+  const price=getActiveGoldSellPrice();
+  if(input&&price>0&&oldMode!==goldSellMode){
+    const current=Number(input.value||0)||0;
+    if(current>0){
+      if(goldSellMode==='rupiah')input.value=String(Math.round(current*price));
+      else input.value=formatGoldInputValue(roundGoldGram(current/price),'gram');
+    }
+  }
+  renderGoldSellModal();
+  handleGoldSellValueInput();
+}
+function applyGoldSellPreset(value){
+  const input=$('goldSellValue');
+  if(input)input.value=formatGoldInputValue(value,goldSellMode);
+  handleGoldSellValueInput();
+}
+function handleGoldSellValueInput(){
+  const price=getActiveGoldSellPrice();
+  const val=Number($('goldSellValue')?.value||0)||0;
+  let gram=0,gross=0;
+  if(goldSellMode==='rupiah'){
+    gross=Math.round(val);
+    gram=price>0&&gross>0?roundGoldGram(gross/price):0;
+  }else{
+    gram=roundGoldGram(val);
+    gross=price>0&&gram>0?Math.round(gram*price):0;
+  }
+  if($('goldSellGram'))$('goldSellGram').value=gram>0?String(gram):'';
+  if($('goldSellGrossNominal'))$('goldSellGrossNominal').value=gross>0?String(gross):'';
+  updateGoldSellPreview();
+}
+function updateGoldSellPreview(){
+  const summary=getGoldSummary();
+  const remain=Number(summary.remainingGram||0);
+  const price=getActiveGoldSellPrice();
+  const gram=roundGoldGram($('goldSellGram')?.value||0);
+  const gross=Math.round(Number($('goldSellGrossNominal')?.value||0)||(price>0&&gram>0?gram*price:0));
+  const fee=Math.max(0,Math.round(Number($('goldSellAdminFee')?.value||0)||0));
+  const net=Math.max(0,gross-fee);
+  const conv=$('goldSellConverted'),prev=$('goldSellPreview'),tot=$('goldSellTotalReceivePreview');
+  if($('goldSellAvailableGram'))$('goldSellAvailableGram').innerText=formatGoldGram(remain);
+  if($('goldSellPricePerGram'))$('goldSellPricePerGram').innerText=price?formatRupiah(price):'Rp 0';
+  if($('goldSellSource')){
+    const hasBuyback=goldPriceState&&Number(goldPriceState.buyback)>0&&!Number($('goldSellManualPrice')?.value||0);
+    $('goldSellSource').innerText=Number($('goldSellManualPrice')?.value||0)>0
+      ?'Sumber: Harga jual manual'
+      :`Sumber: ${goldPriceState.source||'Harga Emas'}${hasBuyback?' (Harga Buyback)':''}`;
+  }
+  if(conv){
+    conv.innerText=goldSellMode==='rupiah'
+      ? `Setara berat ${gram?formatGoldGram(gram):'0 gr'}`
+      : `Perkiraan hasil ${gross?formatRupiah(gross):'Rp 0'}`;
+  }
+  if(tot)tot.innerText=net?formatRupiah(net):'Rp 0';
+  if(prev){
+    if(remain<=0){prev.innerText='Belum ada saldo emas yang bisa dijual.';}
+    else if(!price){prev.innerText='Harga emas belum tersedia. Refresh atau isi harga jual manual.';}
+    else if(gram<=0){prev.innerText=`Sisa emas kamu ${formatGoldGram(remain)}. Hasil penjualan otomatis masuk Kas Utama (BUKAN Dana Darurat).`;}
+    else if(gram>remain+0.00005){prev.innerText=`Berat jual (${formatGoldGram(gram)}) melebihi sisa emas (${formatGoldGram(remain)}).`;}
+    else{
+      const sisaSetelah=Math.max(0,roundGoldGram(remain-gram));
+      const activeRealtimePrice=getActiveGoldPrice()||price;
+      const nilaiSisa=Math.round(sisaSetelah*activeRealtimePrice);
+      prev.innerText=`Jual ${formatGoldGram(gram)} -> Masuk Kas Utama ${formatRupiah(net)}. Sisa emas nanti ${formatGoldGram(sisaSetelah)} (nilai realtime ${formatRupiah(nilaiSisa)}).`;
+    }
+  }
+}
+function renderGoldSellModal(){
+  const isRp=goldSellMode==='rupiah';
+  if($('goldSellModeRupiah'))$('goldSellModeRupiah').classList.toggle('active',isRp);
+  if($('goldSellModeGram'))$('goldSellModeGram').classList.toggle('active',!isRp);
+  if($('goldSellMainLabel'))$('goldSellMainLabel').innerText=isRp?'Nominal hasil jual':'Berat emas dijual';
+  const input=$('goldSellValue');
+  if(input){
+    input.placeholder=isRp?'500000':'0,5';
+    input.step=isRp?'1000':'0.0001';
+    input.inputMode=isRp?'numeric':'decimal';
+  }
+  renderGoldSellQuickPresets();
+  updateGoldSellPreview();
+}
+function openGoldSellModal(){
+  const summary=getGoldSummary();
+  if(summary.remainingGram<=0){showToast('Belum ada sisa emas yang bisa dijual');return;}
+  goldSellMode='gram';
+  if($('goldSellDate'))$('goldSellDate').value=getLocalDateString();
+  if($('goldSellValue'))$('goldSellValue').value='';
+  if($('goldSellGram'))$('goldSellGram').value='';
+  if($('goldSellGrossNominal'))$('goldSellGrossNominal').value='';
+  if($('goldSellManualPrice'))$('goldSellManualPrice').value='';
+  if($('goldSellAdminFee'))$('goldSellAdminFee').value='0';
+  if($('goldSellNote'))$('goldSellNote').value='';
+  renderGoldSellModal();
+  $('goldSellModal').classList.remove('hidden');
+  setTimeout(()=>{if($('goldSellValue'))$('goldSellValue').focus();},80);
+}
+function closeGoldSellModal(){const m=$('goldSellModal');if(m)m.classList.add('hidden');}
+async function saveGoldSell(){
+  handleGoldSellValueInput();
+  if(!goldTableReady){await loadGoldPurchases().catch(()=>{});}
+  if(!goldTableReady){showToast('Tabel gold_purchases belum ada di Supabase. Jalankan file SQL dulu.',6000);return;}
+  const summary=getGoldSummary();
+  const remain=Number(summary.remainingGram||0);
+  if(remain<=0){showToast('Sisa emas 0 gr');return;}
+  const price=getActiveGoldSellPrice();
+  if(!price||price<=0){showToast('Harga jual emas belum tersedia');return;}
+  let gram=roundGoldGram($('goldSellGram')?.value||0);
+  if(gram>remain&&gram<=remain+0.00005)gram=remain;
+  if(gram<=0){showToast('Isi berat atau nominal emas yang dijual');return;}
+  if(gram>remain){showToast(`Berat jual melebihi sisa emas (${formatGoldGram(remain)})`);return;}
+  const gross=Math.round(Number($('goldSellGrossNominal')?.value||0)||Math.round(gram*price));
+  const fee=Math.max(0,Math.round(Number($('goldSellAdminFee')?.value||0)||0));
+  const netReceive=Math.max(0,gross-fee);
+  if(netReceive<=0){showToast('Nominal masuk Kas Utama harus lebih dari 0');return;}
+  const sellDate=String($('goldSellDate')?.value||getLocalDateString()).slice(0,10);
+  const note=String($('goldSellNote')?.value||'').trim();
+  const sisaSetelah=Math.max(0,roundGoldGram(remain-gram));
+  if(!confirm(`Jual Tabungan Emas?\n\nBerat dijual: ${formatGoldGram(gram)}\nMasuk Kas Utama: ${formatRupiah(netReceive)}\n(TIDAK kembali ke Dana Darurat)\nSisa emas nanti: ${formatGoldGram(sisaSetelah)}`))return;
+  const goldId=Date.now()+90;
+  const txId=goldId+1;
+  let goldInserted=false;
+  try{
+    const descGold=`Jual emas ${formatGoldGram(gram)}${note?' - '+note:''}`;
+    await insertGoldPurchaseEntry({
+      id:goldId,
+      date:sellDate,
+      entry_type:'sell',
+      funding_source:'main',
+      gram,
+      price_per_gram:price,
+      gold_amount:gross,
+      admin_fee:fee,
+      total_payment:netReceive,
+      description:descGold,
+      linked_tx_id:txId,
+      linked_emergency_id:null
+    });
+    goldInserted=true;
+    const txDesc=`${GOLD_SELL_PREFIX}${gram.toFixed(4)}GR@${price}|NET:${netReceive}|GP:${goldId}] ${descGold} -> Masuk Kas Utama`;
+    await saveTransaction({id:txId,date:sellDate,description:txDesc,amount:netReceive,type:'income'});
+    await Promise.all([loadTransactions(),loadGoldPurchases()]);
+    render();renderCashFisik();renderGoldSection();
+    closeGoldSellModal();
+    showToast(`Emas terjual ${formatGoldGram(gram)} -> +${formatRupiah(netReceive)} masuk Kas Utama`);
+  }catch(e){
+    if(goldInserted){try{await deleteGoldPurchaseEntryById(goldId);}catch(_){}}
+    showToast('Gagal simpan jual emas: '+(e.message||e),6000);
+  }
+}
+function openGoldHistoryModal(){
+  renderGoldHistoryModal();
+  $('goldHistoryModal')?.classList.remove('hidden');
+}
+function closeGoldHistoryModal(){
+  $('goldHistoryModal')?.classList.add('hidden');
+}
+function renderGoldHistoryModal(){
+  const summary=getGoldSummary();
+  const activePrice=getActiveGoldPrice();
+  const realtimeVal=activePrice>0?roundRp(summary.remainingGram*activePrice):0;
+  if($('goldHistRemainGram'))$('goldHistRemainGram').innerText=formatGoldGram(summary.remainingGram);
+  if($('goldHistRealtimeVal'))$('goldHistRealtimeVal').innerText=formatRupiah(realtimeVal);
+  if($('goldHistBoughtGram'))$('goldHistBoughtGram').innerText=formatGoldGram(summary.totalBoughtGram);
+  if($('goldHistSoldGram'))$('goldHistSoldGram').innerText=formatGoldGram(summary.totalSoldGram);
+  const box=$('goldHistoryList');if(!box)return;
+  if(!goldTableReady){
+    box.innerHTML='<div class="empty">Tabel <code>gold_purchases</code> belum dibuat di Supabase. Jalankan file SQL dulu.</div>';
+    return;
+  }
+  const rows=summary.rows||[];
+  if(!rows.length){
+    box.innerHTML='<div class="empty">Belum ada riwayat beli atau jual emas</div>';
+    return;
+  }
+  box.innerHTML=rows.map(r=>{
+    const isSell=r.entry_type==='sell';
+    const isEf=!isSell&&r.funding_source==='emergency_fund';
+    const badge=isSell
+      ?'<span class="gold-sell-badge">Jual -> Kas Utama</span>'
+      :(isEf?'<span class="ef-source-badge">Dana Darurat</span>':'<span class="gold-source-badge">Kas Utama</span>');
+    const title=isSell?`Jual ${formatGoldGram(r.gram)}`:`Beli ${formatGoldGram(r.gram)}`;
+    const sign=isSell?'+':'';
+    const color=isSell?'#15803d':'#805300';
+    return `<div class="item">
+      <div class="left">
+        <div class="icon ${isSell?'in':'out'}">${isSell?'+':'G'}</div>
+        <div class="desc">
+          <b>${escapeHtml(title)}${badge}</b>
+          <small>${escapeHtml(r.date)} · ${formatRupiah(r.price_per_gram)}/gr${r.description?' · '+escapeHtml(r.description):''}</small>
+        </div>
+      </div>
+      <div class="right history-action-stack">
+        <b class="num" style="color:${color}">${sign}${formatRupiah(r.total_payment)}</b>
+        <button class="x history-delete-btn" type="button" onclick="deleteGoldPurchaseWithPin(${Number(r.id)})" title="Hapus riwayat emas">×</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+function deleteGoldPurchaseWithPin(id){
+  const r=(goldPurchases||[]).find(x=>Number(x.id)===Number(id));
+  if(!r)return;
+  if(r.entry_type!=='sell'){
+    const s=getGoldSummary();
+    if(roundGoldGram(s.totalBoughtGram-r.gram)+0.00005<s.totalSoldGram){
+      showToast('Tidak bisa hapus beli emas ini karena sebagian gram sudah tercatat terjual. Hapus transaksi Jual Emas dulu.',5500);
+      return;
+    }
+  }
+  openPasswordModal(async()=>{
+    const extraMsg=r.funding_source==='emergency_fund'
+      ?'Dana Darurat yang dipakai untuk beli emas ini akan dikembalikan.'
+      :(r.entry_type==='sell'?'Pemasukan hasil jual di Kas Utama ikut dihapus.':'Transaksi kas utama terkait juga dihapus jika masih ada.');
+    if(!confirm(`Hapus catatan ${r.entry_type==='sell'?'Jual':'Beli'} Emas ${formatGoldGram(r.gram)}?\n${extraMsg}`))return;
+    try{
+      if(r.linked_emergency_id){
+        await deleteEmergencyFundEntryById(r.linked_emergency_id).catch(()=>{});
+      }
+      if(r.linked_tx_id){
+        const linkedTx=(transactions||[]).find(t=>Number(t.id)===Number(r.linked_tx_id));
+        if(linkedTx)await deleteTransactionFromDB(linkedTx.id).catch(()=>{});
+      }
+      await deleteGoldPurchaseEntryById(r.id);
+      await Promise.all([loadTransactions(),loadGoldPurchases(),loadEmergencyFundHistory()]);
+      render();renderCashFisik();renderGoldSection();renderGoldHistoryModal();
+      showToast('Riwayat emas dihapus');
+    }catch(e){showToast('Gagal hapus emas: '+(e.message||e));}
+  });
 }
 
 const ZAKAT_LOCAL_BACKUP_KEY='kas_zakat_history_backup_v2';
@@ -849,10 +1331,10 @@ function isOnOrBeforeZakatCutoff(date){const d=String(date||'').slice(0,10);retu
 function getZakatBasisLabel(){return `s.d ${getZakatCutoffDate()} (H-1 / data final)`}
 function getTotalProfit(){
   // Basis zakat dibuat FINAL sampai H-1 agar tidak berubah saat ada transaksi baru hari ini.
-  // Yang dihitung hanya pemasukan manual + SERVER LOCK sampai kemarin (pelunasan piutang tidak dihitung laba baru).
+  // Yang dihitung hanya pemasukan manual + SERVER LOCK sampai kemarin (pelunasan piutang & jual emas tidak dihitung omset laba baru).
   let totalIncome=0;
   (transactions||[]).forEach(t=>{
-    if(t&&t.type==='income'&&!isPiutangPaymentTx(t)&&isOnOrBeforeZakatCutoff(t.date))totalIncome+=Number(t.amount||0);
+    if(t&&t.type==='income'&&!isPiutangPaymentTx(t)&&!isGoldSellTx(t)&&isOnOrBeforeZakatCutoff(t.date))totalIncome+=Number(t.amount||0);
   });
   return roundRp(totalIncome*.2);
 }
@@ -937,10 +1419,10 @@ function showZakatHistoryModal(){const h=getZakatHistory(),box=$('zakatHistoryLi
 function closeZakatHistoryModal(){$('zakatHistoryModal').classList.add('hidden')}
 
 // =====================================================
-// DANA DARURAT
+// DANA DARURAT (TABEL TERPISAH & AMAN DARI FULL RESET)
 // 5% dari Cash Fisik yang sudah final sampai H-1.
-// Reset otomatis setiap bulan karena basis hitung memakai month_key bulan berjalan.
-// Saat dibayar, nominal juga dibuat sebagai transaksi expense kategori "Dana Darurat".
+// Tersimpan permanen di public.emergency_fund_entries (masuk & terpakai).
+// Saat dipakai belanja / beli emas dari Dana Darurat, kas & laba tidak ikut terpotong.
 // =====================================================
 const EMERGENCY_LOCAL_BACKUP_KEY='kas_dana_darurat_history_v1';
 function getEmergencyMonthKey(date=getLocalDateString()){return String(date||getLocalDateString()).slice(0,7)}
@@ -948,30 +1430,33 @@ function getEmergencyCutoffDate(){return getWibDateOffsetString(-1)}
 function isEmergencyFundTx(t={}){
   const desc=String(t&&t.description||'');
   const cat=String(t&&t.category_name||'');
-  return desc.startsWith(EMERGENCY_PREFIX) || cat.toLowerCase()===EMERGENCY_CATEGORY_NAME.toLowerCase();
+  if(isEmergencyFundedTx(t))return false;
+  return desc.includes(EMERGENCY_PREFIX)||cat.toLowerCase()===EMERGENCY_CATEGORY_NAME.toLowerCase();
 }
 function isAutoEmergencyFundTx(t={}){
   const desc=String(t&&t.description||'');
-  return !!(t&&t.type==='expense'&&desc.startsWith(EMERGENCY_PREFIX));
+  return !!(t&&t.type==='expense'&&!isEmergencyFundedTx(t)&&desc.includes(EMERGENCY_PREFIX));
 }
 function getEmergencyFundHistory(){return Array.isArray(emergencyFundHistory)?emergencyFundHistory:[]}
 function normalizeEmergencyFundRecord(r={}){
-  const amount=roundRp(r.amountSaved??r.amount_saved??r.amount??0);
-  const income=roundRp(r.incomeAtPayment??r.income_at_payment??0);
-  const fromAmount=amount?roundRp(amount/EMERGENCY_RATE):0;
-  const monthKey=String(r.monthKey||r.month_key||String(r.date||getLocalDateString()).slice(0,7)||getEmergencyMonthKey()).slice(0,7);
+  const rawAmt=Number(r.amount??r.amountSaved??r.amount_saved??0)||0;
+  const kind=String(r.kind||'in').toLowerCase()==='out'?'out':'in';
+  const date=String(r.date||getLocalDateString()).slice(0,10);
+  const monthKey=String(r.month_key||r.monthKey||date.slice(0,7)||getEmergencyMonthKey()).slice(0,7);
   return {
     id:Number(r.id)||Date.now(),
     owner_id:r.owner_id||OWNER_ID,
-    date:r.date||getWibDateTimeString(),
-    monthKey,
-    cutoffDate:r.cutoffDate||r.cutoff_date||getEmergencyCutoffDate(),
-    incomeAtPayment:Math.max(income,fromAmount),
-    amountSaved:amount||roundRp(income*EMERGENCY_RATE),
-    transactionId:Number(r.transactionId??r.transaction_id??0)||null,
-    cancelled:!!r.cancelled,
-    cancelledAt:r.cancelledAt||r.cancelled_at||null,
-    note:r.note||''
+    date,
+    kind,
+    amount:roundRp(Math.abs(rawAmt)),
+    month_key:monthKey,
+    cutoff_date:String(r.cutoff_date||r.cutoffDate||'').slice(0,10),
+    is_auto_target:Boolean(r.is_auto_target??r.isAutoTarget??false),
+    target_type:String(r.target_type||r.targetType||(kind==='out'?'expense':'target_5pct')),
+    description:String(r.description||r.note||''),
+    linked_tx_id:Number(r.linked_tx_id??r.linkedTxId??r.transactionId??r.transaction_id??0)||null,
+    linked_gold_id:Number(r.linked_gold_id??r.linkedGoldId??0)||null,
+    created_at:r.created_at||new Date().toISOString()
   };
 }
 function persistEmergencyFundLocal(history=getEmergencyFundHistory()){
@@ -983,7 +1468,7 @@ function readEmergencyFundLocal(){
 
 function parseEmergencyMonthFromTransaction(t={}){
   const desc=String(t&&t.description||'');
-  const m=desc.match(/\[DANA_DARURAT:(\d{4}-\d{2})\]/i);
+  const m=desc.match(/\[DANA_DARURAT:(\d{4}-\d{2})/i);
   return (m&&m[1]) || String(t&&t.date||getLocalDateString()).slice(0,7) || getEmergencyMonthKey();
 }
 function parseEmergencyCutoffFromTransaction(t={}){
@@ -991,52 +1476,152 @@ function parseEmergencyCutoffFromTransaction(t={}){
   const m=desc.match(/sampai\s+(\d{4}-\d{2}-\d{2})/i);
   return (m&&m[1]) || String(t&&t.date||getLocalDateString()).slice(0,10) || getEmergencyCutoffDate();
 }
-function emergencyRecordFromTransaction(t={}){
-  const txId=Number(t&&t.id||0);
-  const amount=roundRp(t&&t.amount||0);
-  const monthKey=parseEmergencyMonthFromTransaction(t);
-  const cutoffDate=parseEmergencyCutoffFromTransaction(t);
-  return normalizeEmergencyFundRecord({
-    id:txId?EMERGENCY_HISTORY_ID_OFFSET+txId:Date.now()+Math.floor(Math.random()*999),
-    owner_id:OWNER_ID,
-    date:String(t&&t.date||getLocalDateString()),
-    monthKey,
-    cutoffDate,
-    incomeAtPayment:amount?roundRp(amount/EMERGENCY_RATE):0,
-    amountSaved:amount,
-    transactionId:txId||null,
-    cancelled:false,
-    note:'Migrasi otomatis dari transaksi Dana Darurat yang belum masuk riwayat khusus'
-  });
-}
 async function syncEmergencyFundHistoryFromTransactions(){
-  // Riwayat khusus Dana Darurat sudah tidak dipakai. Sumber kebenaran hanya tabel transactions.
-  emergencyFundHistory=[];
-  try{localStorage.removeItem(EMERGENCY_LOCAL_BACKUP_KEY);}catch(e){}
-  emergencyFundTableReady=true;
-  return 0;
+  await migrateLegacyEmergencyAndGoldFromTransactions();
 }
-
 async function loadEmergencyFundHistory(){
-  // Riwayat khusus Dana Darurat tidak dipakai lagi supaya tidak membingungkan.
-  emergencyFundHistory=[];
-  try{localStorage.removeItem(EMERGENCY_LOCAL_BACKUP_KEY);}catch(e){}
+  if(!supabaseClient){emergencyFundHistory=readEmergencyFundLocal();emergencyFundTableReady=false;return emergencyFundHistory}
+  const {data,error}=await supabaseClient
+    .from(EMERGENCY_FUND_TABLE)
+    .select('*')
+    .eq('owner_id',OWNER_ID)
+    .order('date',{ascending:false})
+    .order('id',{ascending:false});
+  if(error){
+    if(isMissingTableError(error)){
+      emergencyFundTableReady=false;
+      emergencyFundHistory=[];
+      return emergencyFundHistory;
+    }
+    const backup=readEmergencyFundLocal();
+    if(backup.length){emergencyFundHistory=backup;return emergencyFundHistory;}
+    throw error;
+  }
   emergencyFundTableReady=true;
+  emergencyFundHistory=(data||[]).map(normalizeEmergencyFundRecord);
+  persistEmergencyFundLocal(emergencyFundHistory);
   return emergencyFundHistory;
 }
-
+async function insertEmergencyFundEntry(entry){
+  const norm=normalizeEmergencyFundRecord(entry);
+  const payload={
+    id:norm.id,
+    owner_id:OWNER_ID,
+    date:norm.date,
+    kind:norm.kind,
+    amount:norm.amount,
+    month_key:norm.month_key,
+    cutoff_date:norm.cutoff_date,
+    is_auto_target:norm.is_auto_target,
+    target_type:norm.target_type,
+    description:norm.description,
+    linked_tx_id:norm.linked_tx_id,
+    linked_gold_id:norm.linked_gold_id
+  };
+  const {error}=await supabaseClient.from(EMERGENCY_FUND_TABLE).insert(payload);
+  if(error)throw error;
+  emergencyFundHistory=[norm,...(emergencyFundHistory||[]).filter(x=>Number(x.id)!==Number(norm.id))];
+  persistEmergencyFundLocal(emergencyFundHistory);
+  return norm;
+}
+async function deleteEmergencyFundEntryById(id){
+  const {error}=await supabaseClient.from(EMERGENCY_FUND_TABLE).delete().eq('owner_id',OWNER_ID).eq('id',Number(id));
+  if(error)throw error;
+  emergencyFundHistory=(emergencyFundHistory||[]).filter(x=>Number(x.id)!==Number(id));
+  persistEmergencyFundLocal(emergencyFundHistory);
+}
 async function saveEmergencyFundHistory(history){
-  // No-op: Dana Darurat sekarang cukup tercatat sebagai transaksi pengeluaran.
-  emergencyFundHistory=[];
-  try{localStorage.removeItem(EMERGENCY_LOCAL_BACKUP_KEY);}catch(e){}
-  emergencyFundTableReady=true;
+  if(!supabaseClient||!emergencyFundTableReady)return;
+  const rows=(history||[]).map(normalizeEmergencyFundRecord);
+  for(const row of rows){
+    const exists=(emergencyFundHistory||[]).some(x=>Number(x.id)===Number(row.id));
+    if(!exists&&row.amount>0){
+      try{await insertEmergencyFundEntry(row);}catch(e){console.warn('Restore emergency entry info:',e);}
+    }
+  }
 }
 
-async function appendEmergencyFundRecord(record){
-  // No-op: tidak membuat tabel/riwayat khusus lagi.
-  emergencyFundHistory=[];
-  try{localStorage.removeItem(EMERGENCY_LOCAL_BACKUP_KEY);}catch(e){}
-  emergencyFundTableReady=true;
+let legacyMigrationBusy=false;
+async function migrateLegacyEmergencyAndGoldFromTransactions(){
+  if(!supabaseClient||legacyMigrationBusy)return;
+  if(!emergencyFundTableReady&&!goldTableReady)return;
+  legacyMigrationBusy=true;
+  try{
+    let changed=false;
+    if(emergencyFundTableReady){
+      const linkedTxIds=new Set((emergencyFundHistory||[]).map(r=>Number(r.linked_tx_id||0)).filter(Boolean));
+      const existingIds=new Set((emergencyFundHistory||[]).map(r=>Number(r.id||0)).filter(Boolean));
+      const legacyEf=(transactions||[]).filter(t=>{
+        if(!t||!t.id)return false;
+        if(isGoldPurchaseTx(t)||isEmergencyFundedTx(t))return false;
+        if(!isEmergencyFundTx(t))return false;
+        const refId=extractMetaTagId(t.description,'REF');
+        if(refId&&existingIds.has(refId))return false;
+        return !linkedTxIds.has(Number(t.id));
+      });
+      for(const t of legacyEf){
+        const refId=extractMetaTagId(t.description,'REF');
+        const newId=refId&&!existingIds.has(refId)?refId:(Number(t.id)+100000);
+        const amt=roundRp(t.amount||0);
+        if(amt<=0)continue;
+        await insertEmergencyFundEntry({
+          id:newId,
+          date:String(t.date||getLocalDateString()).slice(0,10),
+          kind:'in',
+          amount:amt,
+          month_key:parseEmergencyMonthFromTransaction(t),
+          cutoff_date:parseEmergencyCutoffFromTransaction(t),
+          is_auto_target:isAutoEmergencyFundTx(t),
+          target_type:isAutoEmergencyFundTx(t)?'target_5pct':'topup',
+          description:String(t.description||'').replace(/\[DANA_DARURAT:[^\]]+\]\s*/i,'').trim()||'Tabungan Dana Darurat',
+          linked_tx_id:Number(t.id),
+          linked_gold_id:null
+        }).catch(()=>{});
+        linkedTxIds.add(Number(t.id));
+        existingIds.add(newId);
+        changed=true;
+      }
+    }
+    if(goldTableReady){
+      const linkedTxIds=new Set((goldPurchases||[]).map(r=>Number(r.linked_tx_id||0)).filter(Boolean));
+      const existingGoldIds=new Set((goldPurchases||[]).map(r=>Number(r.id||0)).filter(Boolean));
+      const legacyGold=(transactions||[]).filter(t=>{
+        if(!t||!t.id||!isGoldPurchaseTx(t))return false;
+        const gpId=extractMetaTagId(t.description,'GP');
+        if(gpId&&existingGoldIds.has(gpId))return false;
+        return !linkedTxIds.has(Number(t.id));
+      });
+      for(const t of legacyGold){
+        const gpId=extractMetaTagId(t.description,'GP');
+        const newId=gpId&&!existingGoldIds.has(gpId)?gpId:(Number(t.id)+200000);
+        const gram=getGoldGramFromTx(t);
+        const goldAmt=getGoldPurchaseAmountFromTx(t);
+        const admin=getGoldAdminFeeFromTx(t);
+        const total=roundRp(t.amount||goldAmt+admin);
+        const price=gram>0&&goldAmt>0?Math.round(goldAmt/gram):0;
+        await insertGoldPurchaseEntry({
+          id:newId,
+          date:String(t.date||getLocalDateString()).slice(0,10),
+          entry_type:'buy',
+          funding_source:isEmergencyFundedTx(t)?'emergency_fund':'main',
+          gram,
+          price_per_gram:price,
+          gold_amount:goldAmt,
+          admin_fee:admin,
+          total_payment:total,
+          description:cleanGoldDesc(t.description),
+          linked_tx_id:Number(t.id),
+          linked_emergency_id:extractMetaTagId(t.description,'EF')
+        }).catch(()=>{});
+        linkedTxIds.add(Number(t.id));
+        existingGoldIds.add(newId);
+        changed=true;
+      }
+    }
+    if(changed){
+      await Promise.all([loadEmergencyFundHistory(),loadGoldPurchases()]).catch(()=>{});
+    }
+  }finally{legacyMigrationBusy=false;}
 }
 
 function getEmergencyCashFisikForDate(date){
@@ -1064,50 +1649,37 @@ function getEmergencyCashFisikBasis(monthKey=getEmergencyMonthKey()){
   return roundRp(days.reduce((sum,day)=>sum+getEmergencyCashFisikForDate(day),0));
 }
 function getEmergencyServerIncome(monthKey=getEmergencyMonthKey()){
-  // Nama fungsi lama dipertahankan agar tidak memutus kode lain.
-  // Basis Dana Darurat sekarang memakai Cash Fisik H-1, bukan Server Pusat mentah.
   return getEmergencyCashFisikBasis(monthKey);
 }
-function getEmergencyFundTransactions(monthKey){
-  return (transactions||[])
-    .filter(t=>t&&t.type==='expense'&&isEmergencyFundTx(t))
-    .filter(t=>!monthKey||parseEmergencyMonthFromTransaction(t)===monthKey);
-}
-function getAutoEmergencyFundTransactions(monthKey){
-  return (transactions||[])
-    .filter(t=>isAutoEmergencyFundTx(t))
-    .filter(t=>!monthKey||parseEmergencyMonthFromTransaction(t)===monthKey);
-}
-function getEmergencySavedAmountFromTransactions(monthKey){
-  return roundRp(getAutoEmergencyFundTransactions(monthKey).reduce((sum,t)=>sum+Number(t.amount||0),0));
-}
-function getEmergencySavedCoveredIncomeFromTransactions(monthKey){
-  return roundRp(getAutoEmergencyFundTransactions(monthKey).reduce((sum,t)=>sum+(Number(t.amount||0)/EMERGENCY_RATE),0));
+function getEmergencyFundTotals(){
+  if(emergencyFundTableReady){
+    const rows=(emergencyFundHistory||[]).map(normalizeEmergencyFundRecord);
+    const totalIn=roundRp(rows.filter(r=>r.kind!=='out').reduce((s,r)=>s+Number(r.amount||0),0));
+    const totalOut=roundRp(rows.filter(r=>r.kind==='out').reduce((s,r)=>s+Number(r.amount||0),0));
+    const balance=roundRp(totalIn-totalOut);
+    return {rows,totalIn,totalOut,balance};
+  }
+  const rows=(transactions||[]).filter(t=>t&&t.type==='expense'&&isEmergencyFundTx(t));
+  const totalIn=roundRp(rows.reduce((s,t)=>s+Number(t.amount||0),0));
+  return {rows:[],totalIn,totalOut:0,balance:totalIn};
 }
 function getEmergencyFundTotalSavedAll(){
-  // Sumber kebenaran Total Dana Darurat Terkumpul = transaksi yang benar-benar masih ada.
-  return roundRp(getEmergencyFundTransactions().reduce((sum,t)=>sum+Number(t.amount||0),0));
+  return getEmergencyFundTotals().balance;
 }
-function emergencyRecordStillHasTransaction(row={}){
-  return !!findEmergencyFundTransactionForRecord(row);
-}
-function getActiveEmergencyFundHistory(){
-  // Riwayat khusus boleh ada, tapi status lunas hanya valid kalau transaksi pasangannya masih ada.
-  return getEmergencyFundHistory().filter(r=>!r.cancelled&&emergencyRecordStillHasTransaction(r));
-}
-function getEmergencyCoveredIncome(r={}){
-  const amount=roundRp(r.amountSaved??r.amount_saved??0);
-  const income=roundRp(r.incomeAtPayment??r.income_at_payment??0);
-  const fromAmount=amount?roundRp(amount/EMERGENCY_RATE):0;
-  return Math.max(income,fromAmount);
+function getEmergencySavedAmountFromTransactions(monthKey){
+  if(emergencyFundTableReady){
+    return roundRp((emergencyFundHistory||[])
+      .map(normalizeEmergencyFundRecord)
+      .filter(r=>r.kind!=='out'&&r.is_auto_target&&r.month_key===monthKey)
+      .reduce((sum,r)=>sum+Number(r.amount||0),0));
+  }
+  return roundRp((transactions||[]).filter(t=>isAutoEmergencyFundTx(t)&&parseEmergencyMonthFromTransaction(t)===monthKey).reduce((sum,t)=>sum+Number(t.amount||0),0));
 }
 function getEmergencySavedCoveredIncome(monthKey=getEmergencyMonthKey()){
-  // Hitungan wajib 5% hanya dikurangi transaksi dari tombol Nabung.
-  // Input manual kategori Dana Darurat tetap masuk total terkumpul, tapi tidak mematikan tombol Nabung.
-  return getEmergencySavedCoveredIncomeFromTransactions(monthKey);
+  const amt=getEmergencySavedAmount(monthKey);
+  return amt>0?roundRp(amt/EMERGENCY_RATE):0;
 }
 function getEmergencySavedAmount(monthKey=getEmergencyMonthKey()){
-  // Nominal yang sudah memenuhi target 5% bulanan hanya dari tombol Nabung.
   return getEmergencySavedAmountFromTransactions(monthKey);
 }
 function getUnpaidEmergencyIncome(monthKey=getEmergencyMonthKey()){
@@ -1120,81 +1692,205 @@ async function getEmergencyExpenseCategory(){
   await loadExpenseCategories().catch(()=>{});
   let cat=getCategoryByName(EMERGENCY_CATEGORY_NAME);
   if(!cat){
-    await insertExpenseCategory(EMERGENCY_CATEGORY_NAME,3);
+    await insertExpenseCategory(EMERGENCY_CATEGORY_NAME,4);
     await loadExpenseCategories();
     cat=getCategoryByName(EMERGENCY_CATEGORY_NAME);
   }
   return cat;
 }
 async function markEmergencyFundSaved(){
+  if(!emergencyFundTableReady){await loadEmergencyFundHistory().catch(()=>{});}
+  if(!emergencyFundTableReady){
+    showToast('Tabel emergency_fund_entries belum ada di Supabase. Jalankan file SQL dulu.',6000);
+    return;
+  }
   const monthKey=getEmergencyMonthKey(),cutoff=getEmergencyCutoffDate();
   const due=getCurrentEmergencyFundDue(monthKey);
   if(due<=0){showToast(`Dana Darurat bulan ${monthKey} sudah aman / belum ada Cash Fisik final`);return;}
   const unpaidIncome=getUnpaidEmergencyIncome(monthKey);
-  if(!confirm(`Nabung Dana Darurat:
-Bulan: ${monthKey}
-Data Cash Fisik sampai ${cutoff} (H-1)
-5% × ${formatRupiah(unpaidIncome)}
-= ${formatRupiah(due)}
-
-Nominal ini akan masuk sebagai Pengeluaran kategori "Dana Darurat". Lanjutkan?`))return;
-  const txId=Date.now()+77;
+  if(!confirm(`Nabung Dana Darurat:\nBulan: ${monthKey}\nData Cash Fisik sampai ${cutoff} (H-1)\n5% × ${formatRupiah(unpaidIncome)}\n= ${formatRupiah(due)}\n\nSaldo masuk ke Buku Dana Darurat (aman saat Hapus Data Full) dan tercatat sebagai pengeluaran dari Kas Utama. Lanjutkan?`))return;
+  const baseId=Date.now()+77;
+  const emId=baseId;
+  const txId=baseId+1;
+  const today=getLocalDateString();
+  let emInserted=false;
   try{
     const cat=await getEmergencyExpenseCategory();
-    const tx={id:txId,date:getLocalDateString(),description:`${EMERGENCY_PREFIX}${monthKey}] Tabungan Dana Darurat sampai ${cutoff}`,amount:due,type:'expense',category_id:cat?Number(cat.id):null,category_name:EMERGENCY_CATEGORY_NAME};
+    const note=`Nabung Dana Darurat 5% sampai ${cutoff}`;
+    await insertEmergencyFundEntry({
+      id:emId,
+      date:today,
+      kind:'in',
+      amount:due,
+      month_key:monthKey,
+      cutoff_date:cutoff,
+      is_auto_target:true,
+      target_type:'target_5pct',
+      description:note,
+      linked_tx_id:txId,
+      linked_gold_id:null
+    });
+    emInserted=true;
+    const tx={id:txId,date:today,description:`${EMERGENCY_PREFIX}${monthKey}|REF:${emId}] Tabungan Dana Darurat sampai ${cutoff}`,amount:due,type:'expense',category_id:cat?Number(cat.id):null,category_name:EMERGENCY_CATEGORY_NAME};
     await saveTransaction(tx);
-    await loadTransactions();
+    await Promise.all([loadTransactions(),loadEmergencyFundHistory()]);
     render();renderCashFisik();
-    showToast(`Dana Darurat tersimpan di Riwayat Transaksi: ${formatRupiah(due)}`);
-  }catch(e){showToast('Gagal simpan Dana Darurat: '+(e.message||e),6000)}
+    showToast(`Dana Darurat +${formatRupiah(due)} tersimpan (Buku Dana Darurat + Riwayat)`);
+  }catch(e){
+    if(emInserted){try{await deleteEmergencyFundEntryById(emId);}catch(_){}}
+    showToast('Gagal simpan Dana Darurat: '+(e.message||e),6000);
+  }
 }
 
 function renderEmergencyFundSection(){
   const monthKey=getEmergencyMonthKey(),cutoff=getEmergencyCutoffDate();
-  const income=getEmergencyServerIncome(monthKey),unpaid=getUnpaidEmergencyIncome(monthKey),due=getCurrentEmergencyFundDue(monthKey),saved=getEmergencySavedAmount(monthKey),totalSaved=getEmergencyFundTotalSavedAll();
-  if($('emergencyFundTotalSavedDisplay'))$('emergencyFundTotalSavedDisplay').innerText=formatRupiah(totalSaved);
+  const income=getEmergencyServerIncome(monthKey),unpaid=getUnpaidEmergencyIncome(monthKey),due=getCurrentEmergencyFundDue(monthKey),saved=getEmergencySavedAmount(monthKey);
+  const totals=getEmergencyFundTotals();
+  if($('emergencyFundTotalSavedDisplay'))$('emergencyFundTotalSavedDisplay').innerText=formatRupiah(totals.balance);
+  if($('emergencyFundTotalBreakdown')){
+    $('emergencyFundTotalBreakdown').innerText=emergencyFundTableReady
+      ? `Masuk ${formatRupiah(totals.totalIn)} · Terpakai ${formatRupiah(totals.totalOut)} · Tap untuk kelola`
+      : 'Tabel emergency_fund_entries belum dibuat di Supabase — jalankan SQL';
+  }
   if($('emergencyFundAmountLarge'))$('emergencyFundAmountLarge').innerText=formatRupiah(due);
   if($('emergencyFundIncomeDisplay'))$('emergencyFundIncomeDisplay').innerText=formatRupiah(income);
   if($('emergencyFundUnpaidDisplay'))$('emergencyFundUnpaidDisplay').innerText=formatRupiah(unpaid);
-  if($('emergencyFundBasisInfo'))$('emergencyFundBasisInfo').innerText=`Dana Darurat = 5% × Cash Fisik bulan ${monthKey} sampai ${cutoff} (H-1). Sudah via tombol Nabung: ${formatRupiah(saved)}. Total termasuk input manual: ${formatRupiah(totalSaved)}.`;
+  if($('emergencyFundBasisInfo'))$('emergencyFundBasisInfo').innerText=`Dana Darurat = 5% × Cash Fisik bulan ${monthKey} sampai ${cutoff} (H-1). Sudah nabung 5% bulan ini: ${formatRupiah(saved)}. Saldo Dana Darurat tersimpan permanen: ${formatRupiah(totals.balance)}.`;
   const btn=$('payEmergencyFundBtn'),st=$('emergencyFundStatusText');
   if(btn&&income<=0){btn.disabled=true;btn.style.opacity=.55;if(st)st.innerText=`Belum ada Cash Fisik final bulan ${monthKey} sampai ${cutoff}`;}
   else if(btn&&due<=0){btn.disabled=true;btn.style.opacity=.55;if(st)st.innerText=`Dana Darurat bulan ${monthKey} sudah aman ✓`;}
   else if(btn){btn.disabled=false;btn.style.opacity=1;if(st)st.innerText=`Wajib nabung 5% bulan ${monthKey}: ${formatRupiah(due)}`;}
 }
 
-function showEmergencyFundHistoryModal(){
-  showToast('Riwayat Dana Darurat khusus sudah dihapus. Cek/hapus Dana Darurat dari Riwayat Transaksi.');
+function openEmergencyFundHistoryModal(){
+  renderEmergencyFundHistoryModal();
+  $('emergencyFundHistoryModal')?.classList.remove('hidden');
 }
-
 function closeEmergencyFundHistoryModal(){
-  const modal=$('emergencyFundHistoryModal');
-  if(modal)modal.classList.add('hidden');
+  $('emergencyFundHistoryModal')?.classList.add('hidden');
 }
-
-async function cancelEmergencyFundRecord(id){
-  showToast('Riwayat Dana Darurat khusus sudah tidak dipakai. Hapus transaksinya dari Riwayat Transaksi.');
+function showEmergencyFundHistoryModal(){openEmergencyFundHistoryModal();}
+function openEmergencySpendExpenseModal(){
+  closeEmergencyFundHistoryModal();
+  openTransactionModal({type:'expense',fundingSource:'emergency_fund'});
 }
-
-function findEmergencyFundTransactionForRecord(row={}){
-  const directId=Number(row.transactionId||0);
-  if(directId){
-    const direct=(transactions||[]).find(t=>Number(t.id)===directId);
-    if(direct)return direct;
+function openEmergencyTopupModal(){
+  closeEmergencyFundHistoryModal();
+  if($('efTopupDate'))$('efTopupDate').value=getLocalDateString();
+  if($('efTopupMode'))$('efTopupMode').value='saldo_awal';
+  if($('efTopupAmount'))$('efTopupAmount').value='';
+  if($('efTopupPreview'))$('efTopupPreview').innerText='';
+  if($('efTopupDesc'))$('efTopupDesc').value='';
+  $('emergencyTopupModal')?.classList.remove('hidden');
+  setTimeout(()=>{$('efTopupAmount')?.focus();},80);
+}
+function closeEmergencyTopupModal(){
+  $('emergencyTopupModal')?.classList.add('hidden');
+}
+async function saveEmergencyTopup(){
+  if(!emergencyFundTableReady){await loadEmergencyFundHistory().catch(()=>{});}
+  if(!emergencyFundTableReady){showToast('Tabel emergency_fund_entries belum ada di Supabase. Jalankan SQL dulu.',6000);return;}
+  const date=String($('efTopupDate')?.value||getLocalDateString()).slice(0,10);
+  const mode=$('efTopupMode')?.value==='from_main'?'from_main':'saldo_awal';
+  const amount=roundRp(getActualAmount($('efTopupAmount')?.value||''));
+  const desc=String($('efTopupDesc')?.value||'').trim()||(mode==='from_main'?'Top up Dana Darurat dari Kas Utama':'Saldo awal / setoran terpisah Dana Darurat');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||amount<=0){showToast('Nominal atau tanggal tidak valid');return;}
+  const baseId=Date.now()+66;
+  const emId=baseId;
+  const txId=mode==='from_main'?(baseId+1):null;
+  let emInserted=false;
+  try{
+    await insertEmergencyFundEntry({
+      id:emId,
+      date,
+      kind:'in',
+      amount,
+      month_key:date.slice(0,7),
+      cutoff_date:'',
+      is_auto_target:false,
+      target_type:mode==='from_main'?'topup':'saldo_awal',
+      description:desc,
+      linked_tx_id:txId,
+      linked_gold_id:null
+    });
+    emInserted=true;
+    if(txId){
+      const cat=await getEmergencyExpenseCategory();
+      await saveTransaction({
+        id:txId,
+        date,
+        description:`[DANA_DARURAT_MANUAL|REF:${emId}] ${desc}`,
+        amount,
+        type:'expense',
+        category_id:cat?Number(cat.id):null,
+        category_name:EMERGENCY_CATEGORY_NAME
+      });
+    }
+    await Promise.all([loadTransactions(),loadEmergencyFundHistory()]);
+    render();renderCashFisik();
+    closeEmergencyTopupModal();
+    openEmergencyFundHistoryModal();
+    showToast(mode==='from_main'?`Dana Darurat +${formatRupiah(amount)} (dari Kas Utama)`:`Saldo Dana Darurat +${formatRupiah(amount)} tersimpan`);
+  }catch(e){
+    if(emInserted){try{await deleteEmergencyFundEntryById(emId);}catch(_){}}
+    showToast('Gagal tambah Dana Darurat: '+(e.message||e),6000);
   }
-  const month=String(row.monthKey||'').slice(0,7);
-  const cutoff=String(row.cutoffDate||'').slice(0,10);
-  const amount=roundRp(row.amountSaved||0);
-  return (transactions||[]).find(t=>{
-    const desc=String(t&&t.description||'');
-    return isEmergencyFundTx(t)
-      && (!amount||roundRp(t.amount||0)===amount)
-      && (!month||desc.includes(month))
-      && (!cutoff||desc.includes(cutoff));
-  })||null;
 }
-async function deleteEmergencyFundRecord(id){
-  showToast('Riwayat Dana Darurat khusus sudah tidak dipakai. Hapus transaksinya dari Riwayat Transaksi.');
+function renderEmergencyFundHistoryModal(){
+  const totals=getEmergencyFundTotals();
+  if($('efModalBalance'))$('efModalBalance').innerText=formatRupiah(totals.balance);
+  if($('efModalTotalIn'))$('efModalTotalIn').innerText=formatRupiah(totals.totalIn);
+  if($('efModalTotalOut'))$('efModalTotalOut').innerText=formatRupiah(totals.totalOut);
+  const box=$('emergencyFundHistoryList');if(!box)return;
+  if(!emergencyFundTableReady){
+    box.innerHTML='<div class="empty">Tabel <code>emergency_fund_entries</code> belum dibuat di Supabase. Jalankan file SQL dulu.</div>';
+    return;
+  }
+  const rows=totals.rows||[];
+  if(!rows.length){
+    box.innerHTML='<div class="empty">Belum ada mutasi Dana Darurat</div>';
+    return;
+  }
+  box.innerHTML=rows.map(r=>{
+    const isOut=r.kind==='out';
+    const badgeLabel=isOut?(r.target_type==='gold'?'Beli Emas':'Terpakai'):(r.is_auto_target?'Nabung 5%':(r.target_type==='topup'?'Dari Kas':'Saldo Awal'));
+    const sign=isOut?'-':'+';
+    const color=isOut?'var(--red)':'#15803d';
+    return `<div class="item">
+      <div class="left">
+        <div class="icon ${isOut?'out':'in'}">${isOut?'-':'+'}</div>
+        <div class="desc">
+          <b>${escapeHtml(r.description||'Dana Darurat')}<span class="ef-source-badge">${escapeHtml(badgeLabel)}</span></b>
+          <small>${escapeHtml(r.date)}</small>
+        </div>
+      </div>
+      <div class="right history-action-stack">
+        <b class="num" style="color:${color}">${sign}${formatRupiah(r.amount)}</b>
+        <button class="x history-delete-btn" type="button" onclick="deleteEmergencyFundEntryWithPin(${Number(r.id)})" title="Hapus mutasi Dana Darurat">×</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+function deleteEmergencyFundEntryWithPin(id){
+  const r=(emergencyFundHistory||[]).find(x=>Number(x.id)===Number(id));
+  if(!r)return;
+  if(r.linked_gold_id){
+    showToast('Mutasi ini terhubung ke Beli Emas. Hapus lewat Riwayat Emas supaya saldo emas & Dana Darurat tetap sinkron.',5500);
+    return;
+  }
+  openPasswordModal(async()=>{
+    if(!confirm(`Hapus mutasi Dana Darurat "${r.description}" sebesar ${formatRupiah(r.amount)}?`))return;
+    try{
+      if(r.linked_tx_id){
+        const linkedTx=(transactions||[]).find(t=>Number(t.id)===Number(r.linked_tx_id));
+        if(linkedTx)await deleteTransactionFromDB(linkedTx.id).catch(()=>{});
+      }
+      await deleteEmergencyFundEntryById(r.id);
+      await Promise.all([loadTransactions(),loadEmergencyFundHistory()]);
+      render();renderCashFisik();renderEmergencyFundHistoryModal();
+      showToast('Mutasi Dana Darurat dihapus');
+    }catch(e){showToast('Gagal hapus Dana Darurat: '+(e.message||e));}
+  });
 }
 
 
@@ -1696,6 +2392,8 @@ async function clearFullSupabaseData(){
 
   // TABEL YANG DILINDUNGI & TIDAK BOLEH DIHAPUS PENUH:
   const PROTECTED_TABLES = new Set([
+    'emergency_fund_entries',
+    'gold_purchases',
     'auto_debit_settings',
     'expense_categories',
     'receivables'
@@ -1739,26 +2437,22 @@ async function clearFullSupabaseData(){
 
   await cleanupSettledDebtAndReceivables();
 
-  // Muat ulang kategori, auto debit, & buku piutang agar data terlindungi tetap tampil
+  // Muat ulang kategori, auto debit, buku piutang, dana darurat, & emas agar data terlindungi tetap tampil
   try{
     await loadExpenseCategories();
     await ensureDefaultExpenseCategories();
     await loadExpenseCategories();
   }catch(e){console.warn('Kategori tetap dipertahankan, tapi gagal dimuat ulang:',e);}
 
-  try{
-    await loadReceivables();
-  }catch(e){}
-
-  // Muat ulang auto debit settings agar pengaturan tetap aktif
-  try{
-    await loadAutoDebitSettings();
-  }catch(e){}
+  try{await loadReceivables();}catch(e){}
+  try{await loadEmergencyFundHistory();}catch(e){}
+  try{await loadGoldPurchases();}catch(e){}
+  try{await loadAutoDebitSettings();}catch(e){}
 }
 function resetLocalAfterFullDelete(){
   transactions=(transactions||[]).filter(isDebtTx);
   zakatHistory=[];
-  emergencyFundHistory=[];
+  // emergencyFundHistory (emergency_fund_entries) & goldPurchases (gold_purchases) DILINDUNGI & TIDAK direset!
   cashDrawerAudits=[];
   // auto_debit_settings, expense_categories, receivables (Buku Piutang), & transaksi Hutang Uang TIDAK direset
   pendingFirebaseUploads=[];
@@ -2308,13 +3002,86 @@ async function refreshFirebaseRowsOnce(date,mode='selected'){
 }
 $('inputDate').value=getLocalDateString();$('filterStartDate').value=getLocalDateString();$('filterEndDate').value=getLocalDateString();if($('filterStartDateHistory'))$('filterStartDateHistory').value=getLocalDateString();if($('filterEndDateHistory'))$('filterEndDateHistory').value=getLocalDateString();if($('reportStartDate'))$('reportStartDate').value=getLocalDateString();if($('reportEndDate'))$('reportEndDate').value=getLocalDateString();firebaseUploadDate=getLocalDateString();setTimeout(()=>{if($('firebaseUploadDate'))$('firebaseUploadDate').value=firebaseUploadDate;setPendingThisMonth(false);updateMonthValidityIdle()},0);
 function openPasswordModal(cb){pendingAction=cb;$('passwordModal').classList.remove('hidden');$('confirmPasswordInput').value='';setTimeout(()=>$('confirmPasswordInput').focus(),80)}function closePasswordModal(){$('passwordModal').classList.add('hidden');pendingAction=null}$('confirmPasswordInput').addEventListener('input',()=>{$('confirmPasswordInput').value=$('confirmPasswordInput').value.replace(/\D/g,'')});$('confirmPasswordInput').addEventListener('keydown',(e)=>{if(e.key==='Enter')$('btnConfirmAction').click()});$('btnConfirmAction').addEventListener('click',()=>{if($('confirmPasswordInput').value===APP_PIN){const a=pendingAction;closePasswordModal();if(a)a()}else{showToast('PIN salah');$('confirmPasswordInput').value='';setTimeout(()=>$('confirmPasswordInput').focus(),80)}});
-async function addTransaction(){try{const dateVal=$('inputDate').value,type=$('type').value;let desc=$('description').value.trim();const amount=getActualAmount($('amount').value);let categoryPayload={};if(type==='income'&&!desc)desc='Omset';if(type==='expense'){const catId=$('expenseCategorySelect')?$('expenseCategorySelect').value:'';let cat=getCategoryById(catId)||getDefaultExpenseCategory()||expenseCategories[0];if(!cat){showToast('Kategori pengeluaran belum siap');return}if(!desc)desc=cat.name||'Pengeluaran';categoryPayload={category_id:Number(cat.id),category_name:cat.name};}if(!dateVal||amount<=0){showToast('Nominal tidak valid');return}await saveTransaction({id:Date.now(),date:dateVal,description:desc,amount,type,...categoryPayload});await loadTransactions();render();$('description').value='';$('amount').value='';$('liveAmountPreview').innerText='';$('inputDate').value=getLocalDateString();const adv=$('transactionAdvanced');if(adv)adv.open=false;renderCategorySelects();closeTransactionModal();showToast('Transaksi tersimpan');goPage('home')}catch(e){showToast('Gagal simpan: '+e.message)}}
+async function addTransaction(){
+  try{
+    const dateVal=$('inputDate').value,type=$('type').value;
+    let desc=$('description').value.trim();
+    const amount=getActualAmount($('amount').value);
+    const fundingSource=(type==='expense'&&$('expenseFundingSource')?.value==='emergency_fund')?'emergency_fund':'main';
+    let categoryPayload={};
+    if(type==='income'&&!desc)desc='Omset';
+    if(type==='expense'){
+      const catId=$('expenseCategorySelect')?$('expenseCategorySelect').value:'';
+      let cat=getCategoryById(catId)||getDefaultExpenseCategory()||expenseCategories[0];
+      if(!cat){showToast('Kategori pengeluaran belum siap');return}
+      if(!desc)desc=cat.name||'Pengeluaran';
+      categoryPayload={category_id:Number(cat.id),category_name:cat.name};
+    }
+    if(!dateVal||amount<=0){showToast('Nominal tidak valid');return}
+    if(fundingSource==='emergency_fund'){
+      if(!emergencyFundTableReady){await loadEmergencyFundHistory().catch(()=>{});}
+      if(!emergencyFundTableReady){showToast('Tabel emergency_fund_entries belum ada di Supabase. Jalankan file SQL dulu.',6000);return;}
+      const efBal=getEmergencyFundTotalSavedAll();
+      if(amount>efBal){showToast(`Saldo Dana Darurat cuma ${formatRupiah(efBal)}, kurang untuk ${formatRupiah(amount)}`,5000);return;}
+      const baseId=Date.now();
+      const emId=baseId+1;
+      const txId=baseId;
+      let emInserted=false;
+      try{
+        await insertEmergencyFundEntry({
+          id:emId,
+          date:String(dateVal).slice(0,10),
+          kind:'out',
+          amount,
+          month_key:String(dateVal).slice(0,7),
+          cutoff_date:'',
+          is_auto_target:false,
+          target_type:'expense',
+          description:desc,
+          linked_tx_id:txId,
+          linked_gold_id:null
+        });
+        emInserted=true;
+        await saveTransaction({
+          id:txId,
+          date:dateVal,
+          description:`${EMERGENCY_FUNDED_PREFIX}[EF:${emId}] ${desc}`,
+          amount,
+          type:'expense',
+          ...categoryPayload
+        });
+      }catch(err){
+        if(emInserted){try{await deleteEmergencyFundEntryById(emId);}catch(_){}}
+        throw err;
+      }
+      await Promise.all([loadTransactions(),loadEmergencyFundHistory()]);
+      render();renderCashFisik();
+      $('description').value='';$('amount').value='';$('liveAmountPreview').innerText='';$('inputDate').value=getLocalDateString();
+      if($('expenseFundingSource'))$('expenseFundingSource').value='main';
+      const adv=$('transactionAdvanced');if(adv)adv.open=false;
+      renderCategorySelects();closeTransactionModal();
+      showToast(`Pengeluaran Dana Darurat tersimpan (${formatRupiah(amount)}). Tampil di Riwayat & Dana Darurat, TIDAK potong Kas/Laba.`);
+      goPage('home');
+      return;
+    }
+    await saveTransaction({id:Date.now(),date:dateVal,description:desc,amount,type,...categoryPayload});
+    await loadTransactions();
+    render();
+    $('description').value='';$('amount').value='';$('liveAmountPreview').innerText='';$('inputDate').value=getLocalDateString();
+    if($('expenseFundingSource'))$('expenseFundingSource').value='main';
+    const adv=$('transactionAdvanced');if(adv)adv.open=false;
+    renderCategorySelects();closeTransactionModal();showToast('Transaksi tersimpan');goPage('home');
+  }catch(e){showToast('Gagal simpan: '+e.message)}
+}
 function onHistoryRangeChange(){resetHistoryPaging();$('filterStartDate').value=$('filterStartDateHistory').value;$('filterEndDate').value=$('filterEndDateHistory').value;render();}
 function changeFilter(f){currentFilter=f;resetHistoryPaging();$('rangeSelector').classList.toggle('hidden',f!=='range');const rh=$('rangeSelectorHistory');if(rh)rh.classList.toggle('hidden',f!=='range');if(f==='range'){const s=$('filterStartDateHistory'),e=$('filterEndDateHistory');if(s&&!s.value)s.value=getLocalDateString();if(e&&!e.value)e.value=getLocalDateString();$('filterStartDate').value=s?s.value:getLocalDateString();$('filterEndDate').value=e?e.value:getLocalDateString();}updateFilterUI();render();updateMonthValidityIdle()}function updateFilterUI(){['today','month','range','all'].forEach(f=>{const el=$('filter-'+f);if(el)el.classList.toggle('active',f===currentFilter)})}
 async function deleteEmergencyHistoryRowsForTransaction(t={}){
-  // No-op: tidak ada riwayat Dana Darurat khusus yang perlu dibersihkan.
-  emergencyFundHistory=[];
-  try{localStorage.removeItem(EMERGENCY_LOCAL_BACKUP_KEY);}catch(e){}
+  if(!supabaseClient||!emergencyFundTableReady||!t||!t.id)return;
+  const refId=extractMetaTagId(t.description,'REF')||extractMetaTagId(t.description,'EF');
+  const matches=(emergencyFundHistory||[]).filter(r=>Number(r.linked_tx_id)===Number(t.id)||(refId&&Number(r.id)===refId));
+  for(const row of matches){
+    await deleteEmergencyFundEntryById(row.id).catch(()=>{});
+  }
 }
 async function deleteTransaction(id){
   const t=transactions.find(x=>Number(x.id)===Number(id));
@@ -2331,8 +3098,29 @@ async function deleteTransaction(id){
   if(t&&isFirebaseUploaded(t)){showToast('Data SERVER LOCK. Gunakan tombol Sync di halaman Server Pusat, bukan hapus manual.');return}
   openPasswordModal(async()=>{
     try{
+      if(t&&(isGoldPurchaseTx(t)||isGoldSellTx(t))&&goldTableReady){
+        const gpId=extractMetaTagId(t.description,'GP');
+        const goldRow=(goldPurchases||[]).find(r=>Number(r.linked_tx_id)===Number(t.id)||(gpId&&Number(r.id)===gpId));
+        if(goldRow&&goldRow.entry_type!=='sell'){
+          const s=getGoldSummary();
+          if(roundGoldGram(s.totalBoughtGram-goldRow.gram)+0.00005<s.totalSoldGram){
+            showToast('Tidak bisa hapus beli emas ini karena sebagian gram sudah tercatat terjual. Hapus transaksi Jual Emas dulu.',5500);
+            return;
+          }
+        }
+      }
       await deleteTransactionFromDB(id);
-      if(t&&isAutoEmergencyFundTx(t)){await deleteEmergencyHistoryRowsForTransaction(t).catch(()=>{});}
+      if(t&&(isAutoEmergencyFundTx(t)||isEmergencyFundedTx(t)||isEmergencyFundTx(t))){
+        await deleteEmergencyHistoryRowsForTransaction(t).catch(()=>{});
+      }
+      if(t&&(isGoldPurchaseTx(t)||isGoldSellTx(t))&&goldTableReady){
+        const gpId=extractMetaTagId(t.description,'GP');
+        const matches=(goldPurchases||[]).filter(r=>Number(r.linked_tx_id)===Number(t.id)||(gpId&&Number(r.id)===gpId));
+        for(const gr of matches){
+          if(gr.linked_emergency_id)await deleteEmergencyFundEntryById(gr.linked_emergency_id).catch(()=>{});
+          await deleteGoldPurchaseEntryById(gr.id).catch(()=>{});
+        }
+      }
       
       // Auto-delete Piutang related data
       if(t) {
@@ -2344,11 +3132,11 @@ async function deleteTransaction(id){
         }
       }
 
-      await loadTransactions();
+      await Promise.all([loadTransactions(),loadEmergencyFundHistory(),loadGoldPurchases()]);
       validateAndCancelInvalidZakat();
       render();
       renderCashFisik();
-      showToast(t&&isAutoEmergencyFundTx(t)?'Transaksi Dana Darurat dihapus, status kembali belum ditabung jika belum ada transaksi lain':'Transaksi dihapus');
+      showToast(t&&(isAutoEmergencyFundTx(t)||isEmergencyFundedTx(t))?'Transaksi & mutasi Dana Darurat ikut disinkronkan':'Transaksi dihapus');
     }catch(e){showToast('Gagal hapus: '+e.message)}
   });
 }
@@ -2373,6 +3161,8 @@ async function requestFullReset(){
     const unpaidRec=(receivables||[]).filter(r=>r.status!=='paid').length;
     const paidRec=(receivables||[]).filter(r=>r.status==='paid').length;
     const activeDebt=getDebtSummary().active;
+    const efBal=getEmergencyFundTotalSavedAll();
+    const goldRemain=getGoldSummary().remainingGram;
     const autoDebitLabel=autoDebitSettings?.enabled ? ('Aktif (' + formatRupiah(autoDebitSettings.amount||0) + '/hari)') : 'Nonaktif';
     const ok1=confirm(
       'PERINGATAN HAPUS SEMUA DATA FULL!\n\n' +
@@ -2384,6 +3174,8 @@ async function requestFullReset(){
       '• Semua target gaji (salary_targets)\n' +
       '• Hutang Uang & Buku Piutang yang sudah LUNAS' + (paidRec?` (${paidRec} piutang lunas)`:'') + '\n\n' +
       'DATA YANG AMAN (TIDAK DIHAPUS):\n' +
+      '✓ Dana Darurat (Saldo: ' + formatRupiah(efBal) + ')\n' +
+      '✓ Tabungan Emas (Sisa: ' + formatGoldGram(goldRemain) + ')\n' +
       '✓ auto_debit_settings (Status: ' + autoDebitLabel + ')\n' +
       '✓ expense_categories (' + totalCat + ' Kategori Pengeluaran)\n' +
       '✓ Hutang Uang BELUM LUNAS (Sisa: ' + formatRupiah(activeDebt) + ')\n' +
@@ -2402,25 +3194,44 @@ async function requestFullReset(){
       try{await loadZakatHistory();}catch(e){}
       try{await loadReceivables();}catch(e){}
       try{await loadEmergencyFundHistory();}catch(e){}
+      try{await loadGoldPurchases();}catch(e){}
       try{await loadAutoDebitSettings();}catch(e){}
       try{await loadExpenseCategories();await ensureDefaultExpenseCategories();await loadExpenseCategories();}catch(e){}
       renderCategorySelects();
       render();
       renderFirebaseUploadCard();
-      showToast('Data dihapus. Hutang & Piutang belum lunas, Auto Debet, & Kategori tetap aman.');
+      showToast('Data bulanan dihapus. Dana Darurat, Tabungan Emas, Hutang/Piutang aktif, Auto Debet, & Kategori tetap aman!');
     }catch(e){showToast('Gagal hapus full: '+e.message)}
   });
 }
-function formatRupiah(n){return new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',minimumFractionDigits:0,maximumFractionDigits:0}).format(Math.round(Number(n||0)))}function getActualAmount(raw){if(!raw||isNaN(raw))return 0;return parseFloat(raw)*1000}function handleSmartAmount(input){$('liveAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):''}function updatePlaceholder(){const isExpense=$('type').value==='expense';$('description').placeholder=isExpense?'Contoh: Makan, listrik':'Omset (boleh kosong)';const f=$('expenseCategoryField');if(f)f.classList.toggle('hidden',!isExpense);if(isExpense)renderCategorySelects();}
+function formatRupiah(n){return new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',minimumFractionDigits:0,maximumFractionDigits:0}).format(Math.round(Number(n||0)))}function getActualAmount(raw){if(!raw||isNaN(raw))return 0;return parseFloat(raw)*1000}function handleSmartAmount(input){$('liveAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):''}
+function updateExpenseFundingHint(){
+  const sel=$('expenseFundingSource'),hint=$('expenseFundingHint');
+  if(!sel||!hint)return;
+  if(sel.value==='emergency_fund'){
+    hint.style.color='var(--blue)';
+    hint.innerText=`Saldo Dana Darurat: ${formatRupiah(getEmergencyFundTotalSavedAll())} · Muncul di Riwayat, TIDAK memotong Kas/Laba.`;
+  }else{
+    hint.style.color='var(--ink2)';
+    hint.innerText='Memotong Kas Utama / Saldo Bersih & Laba periode.';
+  }
+}
+function updatePlaceholder(){
+  const isExpense=$('type').value==='expense';
+  $('description').placeholder=isExpense?'Contoh: Makan, listrik':'Omset (boleh kosong)';
+  const f=$('expenseCategoryField');if(f)f.classList.toggle('hidden',!isExpense);
+  const ff=$('expenseFundingField');if(ff)ff.classList.toggle('hidden',!isExpense);
+  if(isExpense){renderCategorySelects();updateExpenseFundingHint();}
+}
 function getGrossIncomeForRange(mode,startDate,endDate){
   const today=getLocalDateString(), month=today.slice(0,7);
   if(mode==='today'){
-    // Pendapatan Hari Ini = Server Pusat hari ini + pemasukan manual - pengeluaran manual hari ini
+    // Pendapatan Hari Ini = Server Pusat hari ini + pemasukan manual - pengeluaran Kas Utama hari ini
     const manualIncome=(transactions||[])
       .filter(t=>t.type==='income' && t.date===today && !isFirebaseUploaded(t))
       .reduce((sum,t)=>sum+Number(t.amount||0),0);
     const manualExpense=(transactions||[])
-      .filter(t=>t.type==='expense' && !isCashOut(t) && t.date===today)
+      .filter(t=>isBusinessExpense(t) && t.date===today)
       .reduce((sum,t)=>sum+Number(t.amount||0),0);
     return manualIncome + Number(todayFirebaseIncomeTotal||0) - manualExpense;
   }
@@ -2431,7 +3242,7 @@ function getGrossIncomeForRange(mode,startDate,endDate){
     return true; // all
   });
   const expenseRows=transactions.filter(t=>{
-    if(t.type!=='expense'||isCashOut(t))return false;
+    if(!isBusinessExpense(t))return false;
     if(mode==='month')return String(t.date||'').startsWith(month);
     if(mode==='range')return t.date>=(startDate||'') && t.date<=(endDate||'');
     return true; // all
@@ -2998,13 +3809,14 @@ function render(){
   // Ini yang membuat Saldo Bersih langsung berubah setelah upload omset Server Pusat.
   const dashboardRows=getDashboardTransactions();
   const today=getLocalDateString(), thisMonth=today.slice(0,7);
-  let totalIn=0,piutangIn=0,totalOut=0,todayOut=0,monthOut=0;
+  let totalIn=0,piutangIn=0,goldSellIn=0,totalOut=0,todayOut=0,monthOut=0;
   dashboardRows.forEach(t=>{
     if(t.type==='income'){
       if(isPiutangPaymentTx(t))piutangIn+=Number(t.amount||0);
+      else if(isGoldSellTx(t))goldSellIn+=Number(t.amount||0);
       else totalIn+=Number(t.amount||0);
     }else if(isBusinessExpense(t)){
-      // cashout (QRIS/Tabungan) hanya kurangi cash fisik, bukan pengeluaran bisnis
+      // cashout (QRIS/Tabungan) & pengeluaran sumber Dana Darurat tidak memotong kas/laba
       totalOut+=Number(t.amount||0);
       if(t.date===today)todayOut+=Number(t.amount||0);
       if(String(t.date||'').startsWith(thisMonth))monthOut+=Number(t.amount||0);
@@ -3017,7 +3829,7 @@ function render(){
   const debtSummary=getDebtSummary(dashboardRows);
   const debtBalance=debtSummary.borrowed-debtSummary.paid;
   const profit=totalInWithFirebase*.2;
-  const net=totalInWithFirebase+piutangIn-totalOut+debtBalance;
+  const net=totalInWithFirebase+piutangIn+goldSellIn-totalOut+debtBalance;
   $('totalIncome').innerText=formatRupiah(totalInWithFirebase);
   $('totalExpense').innerText=formatRupiah(todayOut);   // hero: hari ini
   $('autoProfit').innerText=formatRupiah(profit);
@@ -3089,15 +3901,27 @@ function render(){
 }
 function escapeHtml(s){return String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
 function getTransactionDetailMeta(t={}){
-  const co=isCashOut(t),debt=isDebtTx(t),zakat=isZakatExpenseTx(t),gold=isGoldPurchaseTx(t),emergency=isEmergencyFundTx(t),drawer=isCashDrawerAdjustmentTx(t),autodebit=isAutoDebitTx(t);
-  const desc=co?cleanCashOutDesc(t.description):(debt?cleanDebtDesc(t.description):(zakat?cleanZakatDesc(t.description):(gold?cleanGoldDesc(t.description):(emergency?'Tabungan Dana Darurat':(drawer?cleanCashDrawerAdjustmentDesc(t.description):(autodebit?cleanAutoDebitDesc(t.description):cleanFirebaseDesc(t.description)))))));
-  const label=drawer?(t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME):(t.type==='income'?(isFirebaseUploaded(t)||t.__firebasePreview?'Pendapatan Server Pusat':'Pendapatan Manual'):(debt?(isDebtIn(t)?'Pinjam Uang':'Bayar Pokok Hutang'):getExpenseCategoryName(t)));
+  const co=isCashOut(t),debt=isDebtTx(t),zakat=isZakatExpenseTx(t),gold=isGoldPurchaseTx(t),goldSell=isGoldSellTx(t),efFunded=isEmergencyFundedTx(t),emergency=isEmergencyFundTx(t),drawer=isCashDrawerAdjustmentTx(t),autodebit=isAutoDebitTx(t);
+  let desc='';
+  if(co)desc=cleanCashOutDesc(t.description);
+  else if(debt)desc=cleanDebtDesc(t.description);
+  else if(zakat)desc=cleanZakatDesc(t.description);
+  else if(gold||goldSell)desc=cleanGoldDesc(t.description);
+  else if(efFunded)desc=cleanEmergencyFundedDesc(t.description);
+  else if(emergency)desc='Tabungan Dana Darurat';
+  else if(drawer)desc=cleanCashDrawerAdjustmentDesc(t.description);
+  else if(autodebit)desc=cleanAutoDebitDesc(t.description);
+  else desc=cleanFirebaseDesc(t.description);
+  const label=drawer?(t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME):(goldSell?'Jual Emas -> Kas Utama':(t.type==='income'?(isFirebaseUploaded(t)||t.__firebasePreview?'Pendapatan Server Pusat':'Pendapatan Manual'):(debt?(isDebtIn(t)?'Pinjam Uang':'Bayar Pokok Hutang'):getExpenseCategoryName(t))));
   const isIn=t.type==='income'||isDebtIn(t);
   const sign=isIn?'+':'-';
-  const color=t.type==='income'?'var(--green)':(co?'#0369a1':(isDebtIn(t)?'#92400e':(isDebtPay(t)?'#15803d':'var(--red)')));
+  const color=t.type==='income'?'var(--green)':(efFunded?'#1d4ed8':(co?'#0369a1':(isDebtIn(t)?'#92400e':(isDebtPay(t)?'#15803d':'var(--red)'))));
   const icon=drawer?'L':(debt?'H':(t.type==='income'?'+':'-'));
-  const chipClass=t.type==='expense'&&!co?'redchip':'';
-  return {desc:desc||label,label,sign,color,icon,iconClass:isIn?'in':'out',chipClass};
+  const chipClass=t.type==='expense'&&!co&&!efFunded?'redchip':'';
+  const sourceBadgeHtml=efFunded
+    ?'<span class="ef-source-badge">Sumber: Dana Darurat · Tidak potong Kas/Laba</span>'
+    :(goldSell?'<span class="gold-sell-badge">Masuk Kas Utama</span>':(gold?'<span class="gold-source-badge">Kas Utama</span>':''));
+  return {desc:desc||label,label,sign,color,icon,iconClass:isIn?'in':'out',chipClass,sourceBadgeHtml};
 }
 function renderTransactionDetailCard(t={},opts={}){
   const meta=getTransactionDetailMeta(t);
@@ -3107,7 +3931,7 @@ function renderTransactionDetailCard(t={},opts={}){
   // Jika expense negatif (offset piutang), kita bisa beri warna hijau atau tetap merah dengan tanda +
   const signOverride = Number(t.amount) < 0 && t.type === 'expense' ? '+' : meta.sign;
   const colorOverride = Number(t.amount) < 0 && t.type === 'expense' ? 'var(--green)' : meta.color;
-  return `<div class="item transaction-detail-card"><div class="left"><div class="icon ${meta.iconClass}">${meta.icon}</div><div class="desc"><b>${escapeHtml(meta.desc)}</b><small>${escapeHtml(t.date||'')}</small><span class="category-chip ${meta.chipClass}">${escapeHtml(meta.label)}</span></div></div><div class="${rightClass}"><b class="num" style="color:${colorOverride}">${signOverride}${formatRupiah(amt).replace('Rp','')}</b>${action}</div></div>`;
+  return `<div class="item transaction-detail-card"><div class="left"><div class="icon ${meta.iconClass}">${meta.icon}</div><div class="desc"><b>${escapeHtml(meta.desc)}</b><small>${escapeHtml(t.date||'')}</small><div><span class="category-chip ${meta.chipClass}">${escapeHtml(meta.label)}</span>${meta.sourceBadgeHtml||''}</div></div></div><div class="${rightClass}"><b class="num" style="color:${colorOverride}">${signOverride}${formatRupiah(amt).replace('Rp','')}</b>${action}</div></div>`;
 }
 function isProtectedServerPusatOmsetTx(t={}){
   return /Omset Server Pusat Hari Ini/i.test(cleanFirebaseDesc(t&&t.description));
@@ -3129,12 +3953,14 @@ function normalizeCategoryForBackup(c,i){
 function getBackupPayload(){
   return {
     app:'alfajri-finance',
-    backupVersion:3,
+    backupVersion:4,
     exportedAt:getWibDateTimeString?getWibDateTimeString():new Date().toISOString(),
     owner_id:OWNER_ID,
     transactions:(transactions||[]),
     zakatHistory:getZakatHistory?getZakatHistory():(zakatHistory||[]),
     emergencyFundHistory:getEmergencyFundHistory?getEmergencyFundHistory():(emergencyFundHistory||[]),
+    emergencyFundEntries:(emergencyFundHistory||[]),
+    goldPurchases:(goldPurchases||[]),
     cashDrawerAudits:(cashDrawerAudits||[]).map(normalizeCashDrawerAudit),
     expenseCategories:(expenseCategories||[]).map(normalizeCategoryForBackup).filter(c=>c.name),
     receivables:Array.isArray(receivables)?receivables:[],
@@ -3401,7 +4227,7 @@ async function handleImportBackupFile(ev){
   reader.readAsText(f);
 }
 function hasAnyBackupData(){
-  return Boolean(transactions.length||zakatHistory.length||(emergencyFundHistory||[]).length||(cashDrawerAudits||[]).length||(expenseCategories||[]).length||(receivables||[]).length||(salaryTargets||[]).length);
+  return Boolean(transactions.length||zakatHistory.length||(emergencyFundHistory||[]).length||(goldPurchases||[]).length||(cashDrawerAudits||[]).length||(expenseCategories||[]).length||(receivables||[]).length||(salaryTargets||[]).length);
 }
 function exportToFile(){
   if(!hasAnyBackupData()){showToast('Data masih kosong');return}
@@ -3510,13 +4336,14 @@ async function importFromText(){try{const raw=($('importDataText')?.value||'').t
   const parsed=(rawParsed&&rawParsed.backup&&typeof rawParsed.backup==='object')?rawParsed.backup:((rawParsed&&rawParsed.data&&typeof rawParsed.data==='object'&&!Array.isArray(rawParsed.transactions))?rawParsed.data:rawParsed);
   const includeServerLock=Boolean(parsed&&parsed.includeServerLock===true);
   // Support format baru {transactions,zakatHistory,expenseCategories,receivables,salaryTargets}, Excel XLSX parser, dan format lama array transaksi langsung.
-  let importedTx=[], importedZakat=[], importedEmergency=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[];
+  let importedTx=[], importedZakat=[], importedEmergency=[], importedGold=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[];
   if(Array.isArray(parsed)){
     importedTx=parsed;
-  } else if(parsed&&typeof parsed==='object'&&(Array.isArray(parsed.transactions)||Array.isArray(parsed.zakatHistory)||Array.isArray(parsed.emergencyFundHistory)||Array.isArray(parsed.expenseCategories)||Array.isArray(parsed.cashDrawerAudits)||Array.isArray(parsed.receivables)||Array.isArray(parsed.salaryTargets))){
+  } else if(parsed&&typeof parsed==='object'&&(Array.isArray(parsed.transactions)||Array.isArray(parsed.zakatHistory)||Array.isArray(parsed.emergencyFundHistory)||Array.isArray(parsed.emergencyFundEntries)||Array.isArray(parsed.goldPurchases)||Array.isArray(parsed.expenseCategories)||Array.isArray(parsed.cashDrawerAudits)||Array.isArray(parsed.receivables)||Array.isArray(parsed.salaryTargets))){
     importedTx=Array.isArray(parsed.transactions)?parsed.transactions:[];
     importedZakat=Array.isArray(parsed.zakatHistory)?parsed.zakatHistory:[];
-    importedEmergency=Array.isArray(parsed.emergencyFundHistory)?parsed.emergencyFundHistory:[];
+    importedEmergency=Array.isArray(parsed.emergencyFundEntries)?parsed.emergencyFundEntries:(Array.isArray(parsed.emergencyFundHistory)?parsed.emergencyFundHistory:[]);
+    importedGold=Array.isArray(parsed.goldPurchases)?parsed.goldPurchases:[];
     importedCategories=Array.isArray(parsed.expenseCategories)?parsed.expenseCategories:[];
     importedCashDrawer=Array.isArray(parsed.cashDrawerAudits)?parsed.cashDrawerAudits:[];
     importedReceivables=Array.isArray(parsed.receivables)?parsed.receivables:[];
@@ -3544,6 +4371,14 @@ async function importFromText(){try{const raw=($('importDataText')?.value||'').t
     if(extraZ.length)await saveZakatHistory([...existingZ,...extraZ]);
   }
   if(importedEmergency.length){await saveEmergencyFundHistory(importedEmergency);}
+  if(importedGold.length&&goldTableReady){
+    for(const gr of importedGold){
+      const norm=normalizeGoldRecord(gr);
+      if(!(goldPurchases||[]).some(x=>Number(x.id)===Number(norm.id))&&norm.gram>0){
+        try{await insertGoldPurchaseEntry(norm);}catch(e){}
+      }
+    }
+  }
   const cashDrawerCount=await restoreCashDrawerAudits(importedCashDrawer);
   let recCount=0;
   if(importedReceivables.length){
@@ -3552,7 +4387,7 @@ async function importFromText(){try{const raw=($('importDataText')?.value||'').t
     recCount=await restoreReceivables(missingRec);
   }
   const salCount=await restoreSalaryTargets(importedSalaryTargets);
-  await loadTransactions();await loadZakatHistory();await loadEmergencyFundHistory();try{await loadCashDrawerAudits();}catch(e){}try{await loadReceivables();}catch(e){}try{await loadSalaryTargets();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
+  await Promise.all([loadTransactions(),loadZakatHistory(),loadEmergencyFundHistory(),loadGoldPurchases()]);try{await loadCashDrawerAudits();}catch(e){}try{await loadReceivables();}catch(e){}try{await loadSalaryTargets();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
   renderCategorySelects();render();closeImportModal();
   showToast('Restore berhasil'+(importedTx.length?` · ${importedTx.length} trx`:``)+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(recCount?` · ${recCount} piutang`:``)+(salCount?` · ${salCount} target gaji`:``)+(catCount?` · ${catCount} kategori`:``))
 }catch(e){console.warn('Import gagal:',e);showToast('Format JSON/XLSX salah atau restore gagal')}}
@@ -3574,7 +4409,7 @@ function isPiutangExpenseTx(t={}){return t?.type==='expense'&&String(t?.descript
 function isDebtIn(t){return t&&t.type===DEBT_IN_TYPE}
 function isDebtPay(t){return t&&t.type===DEBT_PAY_TYPE}
 function isDebtTx(t){return isDebtIn(t)||isDebtPay(t)}
-function isBusinessExpense(t){return t&&t.type==='expense'&&!isCashOut(t)}
+function isBusinessExpense(t){return !!(t&&t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t))}
 function cleanDebtDesc(desc){return String(desc||'').replace(/^\[HUTANG:(?:PINJAM|BAYAR)\]\s*/,'')}
 function buildDebtDesc(prefix,party,note){
   const name=String(party||'').trim()||'Hutang uang';
@@ -3793,7 +4628,7 @@ function deleteDebtWithPin(id){
 // tetap dihitung sebagai pengeluaran biasa di Riwayat.
 // =====================================================
 const OPS_PREFIX='[OPS] ';
-function isOpsExpense(t){return t&&t.type==='expense'&&String(t.description||'').startsWith(OPS_PREFIX)}
+function isOpsExpense(t){return !!(t&&t.type==='expense'&&!isEmergencyFundedTx(t)&&String(t.description||'').startsWith(OPS_PREFIX))}
 function handleOpsAmountPreview(input){$('opsAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):''}
 function openOpsModal(){
   $('opsDesc').value='';$('opsAmount').value='';$('opsAmountPreview').innerText='';
@@ -4564,8 +5399,8 @@ function getProfitSummaryData(filter){
   // Pendapatan: dari Supabase (manual + Server Pusat lock) + todayFirebase kalau filter today/month/year/custom mencakup hari ini
   let incomeRows=[], expenseRows=[];
   const allTx=getDashboardTransactions();
-  // Helper: expense bisnis = expense tapi BUKAN cashout (QRIS/Tabungan hanya kurangi cash fisik)
-  const isRealExpense=t=>t.type==='expense'&&!isCashOut(t);
+  // Helper: expense bisnis = expense tapi BUKAN cashout & BUKAN sumber Dana Darurat
+  const isRealExpense=t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t);
   if(filter==='today'){
     incomeRows=allTx.filter(t=>t.type==='income'&&t.date===today);
     expenseRows=allTx.filter(t=>isRealExpense(t)&&t.date===today);
@@ -4590,7 +5425,7 @@ function getProfitSummaryData(filter){
   const piutangPaymentTotal = piutangPayments.reduce((sum,t)=>sum+Number(t.amount||0),0);
   const piutangExpenseTotal = expenseRows.filter(isPiutangExpenseTx).reduce((sum,t)=>sum+Number(t.amount||0),0);
   const piutangOffset = Math.min(piutangExpenseTotal, piutangPaymentTotal);
-  const realIncomeRows = incomeRows.filter(t=>!isPiutangPaymentTx(t));
+  const realIncomeRows = incomeRows.filter(t=>!isPiutangPaymentTx(t)&&!isGoldSellTx(t));
 
   const totalIncome=realIncomeRows.reduce((sum,t)=>sum+Number(t.amount||0),0)+fbExtra;
   const manualIncome=realIncomeRows.filter(t=>!isFirebaseUploaded(t)&&!t.__firebasePreview&&!isCashDrawerAdjustmentTx(t)).reduce((sum,t)=>sum+Number(t.amount||0),0);
@@ -4620,7 +5455,7 @@ function renderProfitSummary(){
 }
 function showExpenseListTodayModal(){
   const today=getLocalDateString();
-  const expenses=getDashboardTransactions().filter(t=>t.type==='expense'&&!isCashOut(t)&&t.date===today);
+  const expenses=getDashboardTransactions().filter(t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t)&&t.date===today);
   expenses.sort((a,b)=>b.id-a.id);
   const total=expenses.reduce((sum,t)=>sum+Number(t.amount||0),0);
   $('expenseListTotal').innerText=formatRupiah(total);
@@ -4669,7 +5504,7 @@ function closeManualIncomeListModal(){$('manualIncomeListModal').classList.add('
 function showExpenseListModalFiltered(){
   const today=getLocalDateString(), thisMonth=today.slice(0,7);
   const s=$('filterStartDate')?$('filterStartDate').value:'', e=$('filterEndDate')?$('filterEndDate').value:'';
-  let expenses=getDashboardTransactions().filter(t=>t.type==='expense'&&!isCashOut(t));
+  let expenses=getDashboardTransactions().filter(t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t));
   let subtitle='';
   if(currentFilter==='today'){
     expenses=expenses.filter(t=>t.date===today);
@@ -4764,13 +5599,14 @@ function renderFinanceReport(){
   const allIncomes = rows.filter(t=>t.type==='income');
   const piutangPayments = allIncomes.filter(isPiutangPaymentTx);
   const piutangPaymentTotal = piutangPayments.reduce((s,t)=>s+Number(t.amount||0),0);
-  const income = allIncomes.filter(t=>!isPiutangPaymentTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const expenses=rows.filter(t=>t.type==='expense'&&!isCashOut(t));
+  const goldSellTotal = allIncomes.filter(isGoldSellTx).reduce((s,t)=>s+Number(t.amount||0),0);
+  const income = allIncomes.filter(t=>!isPiutangPaymentTx(t)&&!isGoldSellTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
+  const expenses=rows.filter(t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t));
   const piutangExpenseTotal=expenses.filter(isPiutangExpenseTx).reduce((s,t)=>s+Number(t.amount||0),0);
   const piutangOffset=Math.min(piutangExpenseTotal, piutangPaymentTotal);
   const expenseTotal=expenses.reduce((s,t)=>s+Number(t.amount||0),0) - piutangOffset;
   const cashOut=rows.filter(t=>isCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const net=income+piutangPaymentTotal-expenseTotal;
+  const net=income+piutangPaymentTotal+goldSellTotal-expenseTotal;
   const profit20=Math.round(income*.2);
   const opsRemain=Math.round(profit20-expenseTotal);
   const set=(id,val,cls)=>{const el=$(id);if(el){el.innerText=formatRupiah(val);if(cls)el.className='num '+cls}};
@@ -4885,11 +5721,13 @@ function getCsvTransactionCategory(t){
   if(isDebtIn(t))return 'Pinjam Uang';
   if(isDebtPay(t))return 'Bayar Pokok Hutang';
   if(isCashDrawerAdjustmentTx(t))return t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME;
+  if(isGoldSellTx(t))return 'Jual Emas -> Kas Utama';
   if(t.type==='income')return isFirebaseUploaded(t)?'Pendapatan Server Pusat':'Pendapatan Manual';
   if(isCashOut(t)){
     const type=getCashOutType(t);
     return type==='qris'?'Cash Out QRIS':type==='tabungan'?'Cash Out Tabungan':'Cash Out Lainnya';
   }
+  if(isEmergencyFundedTx(t))return `${getExpenseCategoryName(t)} (Dana Darurat)`;
   if(t.type==='expense')return getExpenseCategoryName(t);
   return 'Pengeluaran Bisnis';
 }
@@ -4897,12 +5735,15 @@ function getCsvTransactionDescription(t){
   if(isDebtTx(t))return cleanDebtDesc(t.description)||getCsvTransactionCategory(t);
   if(isCashDrawerAdjustmentTx(t))return cleanCashDrawerAdjustmentDesc(t.description)||getCsvTransactionCategory(t);
   if(isCashOut(t))return cleanCashOutDesc(t.description)||getCsvTransactionCategory(t);
+  if(isGoldPurchaseTx(t)||isGoldSellTx(t))return cleanGoldDesc(t.description);
+  if(isEmergencyFundedTx(t))return cleanEmergencyFundedDesc(t.description);
   if(isOpsExpense(t))return String(t.description||'').replace(OPS_PREFIX,'');
   return cleanFirebaseDesc(t.description);
 }
 function getCsvSourceLabel(t){
   if(t&&t.__firebasePreview)return 'Server Pusat Hari Ini (Live)';
   if(isFirebaseUploaded(t))return 'SERVER LOCK';
+  if(isEmergencyFundedTx(t))return 'Dana Darurat (Tidak potong Kas)';
   return 'Manual';
 }
 function buildDailyCsvRows(rows){
@@ -4913,13 +5754,13 @@ function buildDailyCsvRows(rows){
     const amount=Number(t.amount||0);
     if(t.type==='income'){
       if(isFirebaseUploaded(t))byDay[d].fbIncome+=amount;
-      else byDay[d].manualIncome+=amount;
+      else if(!isPiutangPaymentTx(t)&&!isGoldSellTx(t))byDay[d].manualIncome+=amount;
     }else if(isCashOut(t)){
       const tp=getCashOutType(t);
       if(tp==='qris')byDay[d].cashQris+=amount;
       else if(tp==='tabungan')byDay[d].cashTabungan+=amount;
       else byDay[d].cashLainnya+=amount;
-    }else if(t.type==='expense'){
+    }else if(t.type==='expense'&&!isEmergencyFundedTx(t)){
       byDay[d].businessExpense+=amount;
       if(isOpsExpense(t))byDay[d].opsExpense+=amount;
     }
@@ -4944,11 +5785,12 @@ function downloadCsvReport(){
   if((period.mode==='range')&&(!period.start||!period.end)){showToast('Pilih tanggal custom dulu');return;}
   const rows=getCsvReportTransactions(period);
   const piutangPaymentTotal=rows.filter(t=>t.type==='income'&&isPiutangPaymentTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const realIncomeRows=rows.filter(t=>t.type==='income'&&!isPiutangPaymentTx(t));
+  const goldSellTotal=rows.filter(t=>t.type==='income'&&isGoldSellTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
+  const realIncomeRows=rows.filter(t=>t.type==='income'&&!isPiutangPaymentTx(t)&&!isGoldSellTx(t));
   const totalIncome=realIncomeRows.reduce((s,t)=>s+Number(t.amount||0),0);
   const firebaseIncome=realIncomeRows.filter(t=>isFirebaseUploaded(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const manualIncome=realIncomeRows.filter(t=>!isFirebaseUploaded(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const businessExpense=rows.filter(t=>t.type==='expense'&&!isCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
+  const businessExpense=rows.filter(t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const opsExpense=rows.filter(t=>isOpsExpense(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const cashQris=rows.filter(t=>isCashOut(t)&&getCashOutType(t)==='qris').reduce((s,t)=>s+Number(t.amount||0),0);
   const cashTabungan=rows.filter(t=>isCashOut(t)&&getCashOutType(t)==='tabungan').reduce((s,t)=>s+Number(t.amount||0),0);
@@ -4956,7 +5798,7 @@ function downloadCsvReport(){
   const totalCashOut=cashQris+cashTabungan+cashLainnya;
   const debtBorrow=rows.filter(isDebtIn).reduce((s,t)=>s+Number(t.amount||0),0);
   const debtPay=rows.filter(isDebtPay).reduce((s,t)=>s+Number(t.amount||0),0);
-  const saldoBersih=totalIncome+piutangPaymentTotal-businessExpense;
+  const saldoBersih=totalIncome+piutangPaymentTotal+goldSellTotal-businessExpense;
   const cashSetelahPindah=saldoBersih-totalCashOut;
   const laba20=totalIncome*.2;
   const labaBersih20=laba20-businessExpense;
@@ -5005,11 +5847,11 @@ function downloadCsvReport(){
       i+1,
       t.date,
       getCsvTransactionDescription(t),
-      t.type==='income'?'Pemasukan':(isCashOut(t)?'Cash Out / Pindah Cash':(isDebtTx(t)?'Hutang / Mutasi Cash':'Pengeluaran')),
+      t.type==='income'?(isGoldSellTx(t)?'Jual Emas -> Kas Utama':'Pemasukan'):(isCashOut(t)?'Cash Out / Pindah Cash':(isDebtTx(t)?'Hutang / Mutasi Cash':(isEmergencyFundedTx(t)?'Pengeluaran (Dana Darurat)':'Pengeluaran'))),
       getCsvTransactionCategory(t),
       Math.round(Number(t.amount||0)),
       getCsvSourceLabel(t),
-      t.__firebasePreview?'LIVE':(isFirebaseUploaded(t)?'LOCK':((isCashOut(t)||isDebtTx(t))?'TIDAK DIHITUNG PENGELUARAN':'MANUAL'))
+      t.__firebasePreview?'LIVE':(isFirebaseUploaded(t)?'LOCK':((isCashOut(t)||isDebtTx(t)||isEmergencyFundedTx(t))?'TIDAK DIHITUNG PENGELUARAN KAS':'MANUAL'))
     ]),
     [],
     ['RIWAYAT ZAKAT DALAM PERIODE'],
@@ -5067,6 +5909,7 @@ function getMonthlyReportCategory(t){
   if(isDebtIn(t))return 'Pinjam Uang';
   if(isDebtPay(t))return 'Bayar Pokok Hutang';
   if(isCashDrawerAdjustmentTx(t))return t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME;
+  if(isGoldSellTx(t))return 'Jual Emas -> Kas Utama';
   if(t.type==='income')return isFirebaseUploaded(t)?(t.__firebasePreview?'Pendapatan Server Pusat Live':'Pendapatan SERVER LOCK'):'Pendapatan Manual';
   if(isCashOut(t)){
     const type=getCashOutType(t);
@@ -5074,6 +5917,7 @@ function getMonthlyReportCategory(t){
     if(type==='tabungan')return 'Cash Out Tabungan';
     return 'Cash Out Lainnya';
   }
+  if(isEmergencyFundedTx(t))return `${getExpenseCategoryName(t)} (Dana Darurat)`;
   if(t.type==='expense')return getExpenseCategoryName(t);
   return 'Pengeluaran Bisnis';
 }
@@ -5081,12 +5925,15 @@ function getMonthlyReportDesc(t){
   if(isDebtTx(t))return cleanDebtDesc(t.description)||getMonthlyReportCategory(t);
   if(isCashDrawerAdjustmentTx(t))return cleanCashDrawerAdjustmentDesc(t.description)||getMonthlyReportCategory(t);
   if(isCashOut(t))return cleanCashOutDesc(t.description)||getMonthlyReportCategory(t);
+  if(isGoldPurchaseTx(t)||isGoldSellTx(t))return cleanGoldDesc(t.description);
+  if(isEmergencyFundedTx(t))return cleanEmergencyFundedDesc(t.description);
   if(isOpsExpense(t))return String(t.description||'').replace(OPS_PREFIX,'');
   return cleanFirebaseDesc(t.description);
 }
 function getMonthlyReportSource(t){
   if(t&&t.__firebasePreview)return 'Server Pusat Hari Ini (Live)';
   if(isFirebaseUploaded(t))return 'SERVER LOCK / Supabase';
+  if(isEmergencyFundedTx(t))return 'Dana Darurat (Tidak potong Kas)';
   return 'Manual';
 }
 function makeSheetFromAoa(data,cols,currencyCols,autoFilterRef){
@@ -5120,7 +5967,7 @@ function buildMonthlyDailyRows(rows){
     if(t.type==='income'){
       if(t.__firebasePreview)byDay[d].fbLive+=amount;
       else if(isFirebaseUploaded(t))byDay[d].fbLock+=amount;
-      else byDay[d].manualIncome+=amount;
+      else if(!isPiutangPaymentTx(t)&&!isGoldSellTx(t))byDay[d].manualIncome+=amount;
     }else if(isCashOut(t)){
       const type=getCashOutType(t);
       if(type==='qris')byDay[d].cashQris+=amount;
@@ -5128,7 +5975,7 @@ function buildMonthlyDailyRows(rows){
       else byDay[d].cashLainnya+=amount;
     }else if(isOpsExpense(t)){
       byDay[d].ops+=amount;
-    }else if(t.type==='expense'){
+    }else if(t.type==='expense'&&!isEmergencyFundedTx(t)){
       byDay[d].expenseOther+=amount;
     }
   });
@@ -5149,7 +5996,7 @@ function downloadExpenseByCategoryDetailXls(){
   if(typeof XLSX==='undefined'){showToast('Library XLS belum siap, coba lagi');return;}
   const p=getFinanceReportPeriod();
   const rows=getFinanceReportRows();
-  const expenses=rows.filter(t=>t.type==='expense'&&!isCashOut(t));
+  const expenses=rows.filter(t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t));
   if(expenses.length===0){
     showToast('Tidak ada pengeluaran pada periode ini');
     return;
@@ -5251,11 +6098,12 @@ async function downloadMonthlyFinanceReport(){
   }
 
   const piutangPayRows=rows.filter(t=>t.type==='income'&&isPiutangPaymentTx(t));
-  const incomeRows=rows.filter(t=>t.type==='income'&&!isPiutangPaymentTx(t));
+  const goldSellRows=rows.filter(t=>t.type==='income'&&isGoldSellTx(t));
+  const incomeRows=rows.filter(t=>t.type==='income'&&!isPiutangPaymentTx(t)&&!isGoldSellTx(t));
   const firebaseLockIncomeRows=incomeRows.filter(t=>isFirebaseUploaded(t)&&!t.__firebasePreview);
   const firebaseLiveIncomeRows=incomeRows.filter(t=>t.__firebasePreview);
   const manualIncomeRows=incomeRows.filter(t=>!isFirebaseUploaded(t));
-  const businessExpenseRows=rows.filter(t=>t.type==='expense'&&!isCashOut(t));
+  const businessExpenseRows=rows.filter(t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t));
   const opsRows=rows.filter(t=>isOpsExpense(t));
   const otherExpenseRows=businessExpenseRows.filter(t=>!isOpsExpense(t));
   const cashOutRows=rows.filter(t=>isCashOut(t));
@@ -5269,6 +6117,7 @@ async function downloadMonthlyFinanceReport(){
 
   const totalIncome=sumAmount(incomeRows);
   const piutangPayTotal=sumAmount(piutangPayRows);
+  const goldSellTotal=sumAmount(goldSellRows);
   const firebaseLockIncome=sumAmount(firebaseLockIncomeRows);
   const firebaseLiveIncome=sumAmount(firebaseLiveIncomeRows);
   const manualIncome=sumAmount(manualIncomeRows);
@@ -5282,7 +6131,7 @@ async function downloadMonthlyFinanceReport(){
   const debtBorrow=sumAmount(debtBorrowRows);
   const debtPay=sumAmount(debtPayRows);
   const debtActive=getDebtSummary().active;
-  const saldoBersih=totalIncome+piutangPayTotal-totalExpense;
+  const saldoBersih=totalIncome+piutangPayTotal+goldSellTotal-totalExpense;
   const cashSetelahPindah=saldoBersih-totalCashOut;
   const laba20=totalIncome*.2;
   const labaBersih20=laba20-totalExpense;
@@ -5356,11 +6205,11 @@ async function downloadMonthlyFinanceReport(){
       i+1,
       t.date,
       getMonthlyReportDesc(t),
-      t.type==='income'?'Pemasukan':(isCashOut(t)?'Cash Out / Pindah Cash':(isDebtTx(t)?'Hutang / Mutasi Cash':'Pengeluaran')),
+      t.type==='income'?(isGoldSellTx(t)?'Jual Emas -> Kas Utama':'Pemasukan'):(isCashOut(t)?'Cash Out / Pindah Cash':(isDebtTx(t)?'Hutang / Mutasi Cash':(isEmergencyFundedTx(t)?'Pengeluaran (Dana Darurat)':'Pengeluaran'))),
       getMonthlyReportCategory(t),
       getMonthlyReportSource(t),
       Math.round(Number(t.amount||0)),
-      t.__firebasePreview?'LIVE SERVER HARI INI':(isFirebaseUploaded(t)?'SERVER LOCK':((isCashOut(t)||isDebtTx(t))?'TIDAK DIHITUNG PENGELUARAN BISNIS':'MANUAL'))
+      t.__firebasePreview?'LIVE SERVER HARI INI':(isFirebaseUploaded(t)?'SERVER LOCK':((isCashOut(t)||isDebtTx(t)||isEmergencyFundedTx(t))?'TIDAK DIHITUNG PENGELUARAN KAS':'MANUAL'))
     ]):[['Belum ada data bulan ini','','','','','','','']]),
     [],
     ['','','','','','TOTAL PENDAPATAN',totalIncome,''],
@@ -5486,6 +6335,54 @@ async function downloadMonthlyFinanceReport(){
     XLSX.utils.book_append_sheet(wb, wsAutoDebit, 'Autodebet');
   } catch(e) { console.warn('Gagal append sheet autodebet:', e); }
 
+  // SHEET DANA DARURAT & TABUNGAN EMAS (PROTECTED TABLES)
+  try {
+    const efTotals = getEmergencyFundTotals();
+    const efRows = (efTotals.rows || []).map((r, i) => [
+      i + 1,
+      r.date,
+      r.kind === 'out' ? 'Terpakai' : 'Masuk',
+      r.target_type === 'gold' ? 'Beli Emas' : (r.is_auto_target ? 'Nabung 5%' : (r.target_type === 'topup' ? 'Top Up Kas' : (r.target_type === 'saldo_awal' ? 'Saldo Awal' : 'Belanja'))),
+      r.description || '-',
+      Math.round(Number(r.amount || 0))
+    ]);
+    const efSheetData = [
+      ['BUKU DANA DARURAT PERMANEN (emergency_fund_entries)'],
+      ['Saldo Saat Ini', efTotals.balance],
+      ['Total Masuk', efTotals.totalIn],
+      ['Total Terpakai', efTotals.totalOut],
+      [],
+      ['No', 'Tanggal', 'Arah', 'Jenis', 'Keterangan', 'Nominal (Rp)'],
+      ...(efRows.length ? efRows : [['Belum ada data Dana Darurat', '', '', '', '', '']])
+    ];
+    XLSX.utils.book_append_sheet(wb, makeSheetFromAoa(efSheetData, [6, 14, 14, 16, 42, 18], [5], null), 'Dana Darurat');
+
+    const gSum = getGoldSummary();
+    const gPrice = getActiveGoldPrice();
+    const gRows = (gSum.rows || []).map((r, i) => [
+      i + 1,
+      r.date,
+      r.entry_type === 'sell' ? 'Jual -> Kas Utama' : 'Beli Emas',
+      r.entry_type === 'sell' ? 'Masuk Kas Utama' : (r.funding_source === 'emergency_fund' ? 'Dana Darurat' : 'Kas Utama'),
+      Number(r.gram || 0),
+      Math.round(Number(r.price_per_gram || 0)),
+      Math.round(Number(r.total_payment || 0)),
+      r.description || '-'
+    ]);
+    const goldSheetData = [
+      ['TABUNGAN EMAS PERMANEN (gold_purchases)'],
+      ['Sisa Emas (gr)', gSum.remainingGram],
+      ['Harga Emas Acuan / gr', gPrice],
+      ['Nilai Realtime Sisa Emas (Rp)', gPrice > 0 ? Math.round(gSum.remainingGram * gPrice) : 0],
+      ['Total Dibeli (gr)', gSum.totalBoughtGram],
+      ['Total Terjual (gr)', gSum.totalSoldGram],
+      [],
+      ['No', 'Tanggal', 'Tipe', 'Sumber / Tujuan', 'Gram', 'Harga/gr (Rp)', 'Total (Rp)', 'Keterangan'],
+      ...(gRows.length ? gRows : [['Belum ada data emas', '', '', '', '', '', '', '']])
+    ];
+    XLSX.utils.book_append_sheet(wb, makeSheetFromAoa(goldSheetData, [6, 14, 18, 20, 12, 18, 18, 38], [5, 6], null), 'Tabungan Emas');
+  } catch(e) { console.warn('Gagal append sheet Dana Darurat/Emas:', e); }
+
   const safePeriod = (currentFilter === 'range' ? (startDate + '_sd_' + endDate) : (currentFilter === 'all' ? 'SEMUA_DATA' : targetMonth)).replace(/[^0-9A-Za-z_-]/g, '_');
   const filename=`kas_pribadi_laporan_${safePeriod}.xlsx`;
   XLSX.writeFile(wb,filename,{bookType:'xlsx'});
@@ -5497,7 +6394,7 @@ function scheduleFinanceRealtimeRefresh(){
   clearTimeout(financeRealtimeRefreshTimer);
   financeRealtimeRefreshTimer=setTimeout(async()=>{
     try{
-      await loadTransactions();
+      await Promise.all([loadTransactions(),loadEmergencyFundHistory().catch(()=>{}),loadGoldPurchases().catch(()=>{})]);
       try{await loadCashDrawerAudits();}catch(e){}
       try{await loadExpenseCategories();}catch(e){}
       render();
@@ -5544,9 +6441,12 @@ async function initApp(){try{if(!initSupabase())return;
   // Tunggu Supabase + Server Pusat keduanya siap sebelum render pertama
   const SERVER_TIMEOUT=4000; // max tunggu 4 detik
   await loadTransactions();
+  try{await loadEmergencyFundHistory();}catch(e){console.warn('Tabel emergency_fund_entries belum siap:',e)}
+  try{await loadGoldPurchases();}catch(e){console.warn('Tabel gold_purchases belum siap:',e)}
   try{await loadCashDrawerAudits();}catch(e){console.warn('Tabel audit cash fisik belum siap:',e)}
   restoreGoldPriceCache();
   try{await loadExpenseCategories();await ensureDefaultExpenseCategories();await migrateLegacyExpenseCategories();}catch(e){console.warn('Kategori belum siap:',e)}
+  await migrateLegacyEmergencyAndGoldFromTransactions();
   try{await loadSalaryTargets();}catch(e){console.warn('Salary targets gagal diload',e)}
   await loadZakatHistory();
   await loadReceivables();
@@ -5579,6 +6479,10 @@ async function initApp(){try{if(!initSupabase())return;
       .on('postgres_changes',{event:'*',schema:'public',table:CASH_DRAWER_TABLE,filter:`owner_id=eq.${OWNER_ID}`},async()=>{
         try{await loadCashDrawerAudits();render();renderCashFisik();renderCashDrawerPage();}catch(e){console.warn('Realtime audit cash fisik gagal:',e)}
       }).subscribe();
+    supabaseClient.channel('rh-emergency-gold-realtime')
+      .on('postgres_changes',{event:'*',schema:'public',table:EMERGENCY_FUND_TABLE,filter:`owner_id=eq.${OWNER_ID}`},()=>{scheduleFinanceRealtimeRefresh();})
+      .on('postgres_changes',{event:'*',schema:'public',table:GOLD_PURCHASES_TABLE,filter:`owner_id=eq.${OWNER_ID}`},()=>{scheduleFinanceRealtimeRefresh();})
+      .subscribe();
   }catch(e){console.warn('Realtime tidak aktif:',e);}
   showToast('Supabase tersambung')}catch(e){console.error(e);showToast('Gagal konek: '+e.message,6000)}}initApp();
 
