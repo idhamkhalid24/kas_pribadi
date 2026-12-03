@@ -11,7 +11,7 @@ let serverPusatClient=null;
 const CASH_DRAWER_TABLE='cash_drawer_audits';
 const EMERGENCY_FUND_TABLE='emergency_fund_entries';
 const GOLD_PURCHASES_TABLE='gold_purchases';
-const ROCKY_STAFF_NOTIFY_WORKER_BASE_URL='https://rocky-notif.pages.dev';
+const ROCKY_STAFF_NOTIFY_WORKER_BASE_URL='https://ulxirpihvpgcgmkontnp.supabase.co/functions/v1/rocky-notif';
 const ROCKY_STAFF_NOTIFY_CASH_DRAWER_URL=ROCKY_STAFF_NOTIFY_WORKER_BASE_URL+'/notify-cash-drawer-status';
 const ROCKY_STAFF_NOTIFY_SECRET='rockyNotifRahasia2026';
 
