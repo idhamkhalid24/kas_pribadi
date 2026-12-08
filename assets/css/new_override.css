@@ -1,0 +1,665 @@
+/* =========================================================
+   MODERN BANKING UI OVERRIDE
+   Fokus: UI saja. Logika JS dan struktur HTML tidak diubah.
+   ========================================================= */
+:root {
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --surface2: #f8fafc;
+  --ink: #1e293b;
+  --ink2: #475569;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  
+  --green: #0f52ba; /* Override all default greens to Royal Blue */
+  --green-light: #e0e7ff;
+  --green-dark: #093b8c;
+  
+  --gold: #f59e0b;
+  --gold-light: #fef3c7;
+  
+  --red: #ef4444;
+  --red-light: #fee2e2;
+  
+  --blue: #0f52ba;
+  --blue-light: #e0e7ff;
+  
+  --orange: #f97316;
+  --orange-light: #ffedd5;
+
+  --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
+  --shadow: 0 4px 6px -1px rgba(0,0,0,0.08), 0 2px 4px -1px rgba(0,0,0,0.04);
+  --shadow-lg: 0 10px 15px -3px rgba(0,0,0,0.08), 0 4px 6px -2px rgba(0,0,0,0.04);
+  --shadow-pressed: none;
+
+  --r-sm: 6px;
+  --r: 10px;
+  --r-lg: 14px;
+  --r-xl: 16px;
+}
+
+html, body {
+  background: var(--bg) !important;
+  color: var(--ink) !important;
+}
+
+body::before { display: none !important; }
+
+.app { padding: 14px 7px 80px !important; }
+
+/* Top bar */
+.top {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 24px !important; /* Melengkung di semua sudut */
+  box-shadow: var(--shadow-sm) !important;
+  margin: 0 0 14px 0 !important; /* Margin normal, tidak menempel ke tepi */
+  padding: 20px 16px 16px 16px !important;
+}
+.brand h1 { color: var(--blue) !important; text-shadow: none !important; letter-spacing: -.5px !important; }
+.brand small { color: var(--muted) !important; }
+.top-actions .refresh-btn, .top-actions .pill {
+  background: var(--surface2) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
+  color: var(--blue) !important;
+}
+
+/* Hero Section (Standalone Card) */
+.hero { 
+  background: var(--blue) !important; 
+  color: white !important; 
+  border: none !important;
+  border-radius: var(--r-xl) !important;
+  margin-bottom: 14px !important;
+  box-shadow: var(--shadow) !important;
+  padding: 24px 16px !important;
+}
+.hero .label { color: rgba(255,255,255,0.8) !important; }
+.hero .value { color: white !important; font-size: 30.8px !important; }
+.hero .mini span { background: rgba(255,255,255,0.15) !important; box-shadow: none !important; color: white !important; border: none !important; }
+
+/* Core Layout Shapes */
+.card, .stat, .gold-live-card, .cash-fisik-card, .debt-card, .zakat-card, .summary-net-card, .category-accordion, .profit-summary-card, .ops-status-card {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: var(--r-lg) !important;
+  box-shadow: var(--shadow-sm) !important;
+  margin-bottom: 12px !important;
+  padding: 14px !important;
+}
+
+/* Gold card override to look like "Rumah Impian" */
+.gold-live-card {
+  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%) !important;
+  border: 1px solid #fcd34d !important;
+}
+.gold-live-card .gold-live-title { color: #b45309 !important; }
+.gold-live-card .gold-live-price { color: #92400e !important; }
+.gold-live-card .gold-live-badge { background: white !important; color: #d97706 !important; border: none !important; }
+.gold-live-card .gold-live-box { background: rgba(255,255,255,0.7) !important; border: none !important; }
+.gold-preview-card { background: var(--surface) !important; border: 1px solid var(--line) !important; }
+
+/* Modals */
+.box {
+  background: var(--surface) !important;
+  box-shadow: 0 -10px 30px rgba(0,0,0,0.1) !important;
+  border-radius: 20px !important;
+}
+.modal { background: rgba(15,23,42,0.6) !important; }
+
+/* Inputs and Forms */
+input, select, textarea {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: var(--r-sm) !important;
+  box-shadow: none !important;
+  color: var(--ink) !important;
+  padding: 12px 14px !important;
+  min-height: 44px !important;
+}
+input:focus, select:focus, textarea:focus {
+  outline: none !important;
+  border-color: var(--blue) !important;
+  box-shadow: 0 0 0 3px var(--blue-light) !important;
+}
+
+/* Buttons */
+.btn {
+  background: var(--blue) !important;
+  color: white !important;
+  border: none !important;
+  border-radius: 999px !important; /* Pill shape like screenshot */
+  box-shadow: none !important;
+  min-height: 48px !important;
+  font-weight: 700 !important;
+  letter-spacing: .2px !important;
+}
+.btn.secondary {
+  background: transparent !important;
+  color: var(--blue) !important;
+  box-shadow: none !important;
+  border: 1.5px solid var(--blue) !important;
+}
+
+/* Toggles & Tabs */
+.tabs { padding: 4px !important; gap: 8px !important; }
+.tab {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
+  border-radius: 999px !important;
+  color: var(--muted) !important;
+  padding: 8px 16px !important;
+}
+.tab.active {
+  background: var(--blue) !important;
+  color: white !important;
+  border-color: var(--blue) !important;
+}
+.cashout-type-btn {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
+  color: var(--muted) !important;
+  border-radius: var(--r-sm) !important;
+}
+.cashout-type-btn.active {
+  background: var(--blue-light) !important;
+  border-color: var(--blue) !important;
+  color: var(--blue) !important;
+}
+
+/* Gold Home Tabs */
+.gold-home-tabs {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
+  padding: 4px !important;
+  border-radius: 999px !important;
+}
+.gold-home-tabs button { color: var(--muted) !important; }
+.gold-home-tabs button.active {
+  background: var(--blue) !important;
+  color: white !important;
+}
+
+/* Items in Lists */
+.item, .cash-drawer-list-item, .debt-list-item, .category-detail-row, .category-manage-row, .pending-upload-row, .cashout-list-item, .ops-list-item {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: var(--r-sm) !important;
+  box-shadow: none !important;
+  margin-bottom: 8px !important;
+  padding: 12px 14px !important;
+}
+
+/* Nav Bar */
+.nav {
+  background: var(--surface) !important;
+  border-top: 1px solid var(--line) !important;
+  box-shadow: 0 -4px 16px rgba(0,0,0,0.08) !important; /* Memberi efek bayangan melayang ke atas */
+  border-radius: 0 !important;
+}
+.nav button { color: var(--muted) !important; padding: 10px 4px !important; }
+.nav button.active {
+  background: var(--blue-light) !important;
+  color: var(--blue) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+
+/* FAB */
+.fab {
+  background: var(--blue) !important;
+  box-shadow: 0 4px 12px rgba(15,82,186,0.3) !important;
+  border-radius: 16px !important;
+}
+
+/* Profit Summary */
+.profit-summary-card { background: var(--surface) !important; color: var(--ink) !important; border: 1px solid var(--line) !important; box-shadow: var(--shadow-sm) !important; }
+.profit-summary-card .ps-box { background: var(--surface2) !important; box-shadow: none !important; border: 1px solid var(--line) !important; }
+.profit-summary-card .ps-value, .profit-summary-card .ps-title { color: var(--ink) !important; }
+.profit-summary-card .ps-desc { color: var(--muted) !important; }
+.profit-summary-card .ps-tab { background: var(--surface2) !important; color: var(--muted) !important; box-shadow: none !important; border: 1px solid var(--line) !important; }
+.profit-summary-card .ps-tab.active { background: var(--blue) !important; color: white !important; border-color: var(--blue) !important; }
+/* Override inline green color */
+.profit-summary-card .ps-box b { color: var(--ink) !important; }
+
+/* Advanced Details */
+.advanced-fields { border: 1px dashed var(--line) !important; box-shadow: none !important; background: var(--surface2) !important; padding: 12px !important; border-radius: var(--r-sm) !important; }
+
+/* Badges */
+.chip, .cashout-badge, .cash-fisik-badge, .lock-badge {
+  background: var(--surface2) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
+  white-space: nowrap !important;
+}
+.cash-drawer-status, .audit-ok, .audit-warn, .audit-bad {
+  background: var(--surface2) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
+  /* Tidak ada nowrap agar text panjang bisa turun ke bawah */
+}
+.cashout-badge.qris { background: var(--blue-light) !important; border-color: var(--blue-light) !important; color: var(--blue) !important; }
+.cashout-badge.bonus { background: #dcfce7 !important; border-color: #86efac !important; color: #15803d !important; }
+
+/* Section Toggle / Pills */
+.section-toggle, .pill {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: var(--shadow-sm) !important;
+  color: var(--ink2) !important;
+}
+
+/* Typography fix */
+.section-title { margin: 10px 0 14px !important; }
+
+/* Removing old pseudo borders */
+* { outline: none !important; }
+.gold-main-input { border-bottom: 2px solid var(--line) !important; }
+
+/* ============================================================
+   HOME MINIMAL MODE
+   - Sembunyikan header brand card (alfajri / Refresh / Aman)
+   - Rapatkan jarak antar section di Home agar tidak terlalu penuh
+   - JS tidak diubah, elemen tetap ada di DOM (display:none saja)
+   ============================================================ */
+.top { display: none !important; }
+.app { padding-top: 14px !important; }
+
+/* Card "Total Dana Darurat Terkumpul" tetap tampil tapi diperkecil */
+#emergencyFundTotalCard {
+  padding: 8px 10px !important;
+  margin-bottom: 8px !important;
+}
+#emergencyFundTotalCard span { font-size: 11px !important; }
+#emergencyFundTotalCard b { font-size: 14.3px !important; }
+#emergencyFundTotalCard .ef-total-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+#emergencyFundTotalCard .ef-total-head span {
+  margin: 0 !important;
+  min-width: 0;
+}
+#emergencyFundTotalCard #emergencyFundTotalSavedDisplay {
+  margin-top: 0 !important;
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+#pageHome #emergencyFundTotalCard.is-collapsed .home-section-body {
+  display: none !important;
+}
+
+/* Rapatkan spacing umum di Home agar terasa lebih ringkas */
+#pageHome .hero { margin-bottom: 8px !important; padding: 14px !important; }
+#pageHome .section-divider { margin: 10px 0 !important; }
+#pageHome .home-section,
+#pageHome .stat,
+#pageHome .grid2,
+#pageHome .profit-summary-card,
+#pageHome .ops-status-card,
+#pageHome .zakat-card,
+#pageHome .gold-live-card,
+#pageHome .cash-fisik-card {
+  margin-bottom: 8px !important;
+}
+#pageHome .cash-fisik-card,
+#pageHome .gold-live-card,
+#pageHome .zakat-card {
+  padding: 12px !important;
+}
+#pageHome .profit-summary-card { padding: 11px !important; }
+#pageHome .ps-grid { gap: 4px !important; }
+#pageHome .ops-status-card { padding: 10px 12px !important; }
+#pageHome .home-section .home-section-body { padding-top: 8px !important; }
+
+/* Rapikan tombol Bayar/Nabung + Buka di Zakat Mal & Dana Darurat
+   agar tidak terlalu lebar/besar dan tidak kaku (bentuk pill) */
+.zakat-header { gap: 8px !important; align-items: center !important; }
+.section-action-stack { gap: 4px !important; }
+.zakat-card #payZakatBtn,
+.zakat-card #payEmergencyFundBtn {
+  min-height: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  font-size: 12.1px !important;
+  font-weight: 700 !important;
+  border-radius: 999px !important;
+  line-height: 28px !important;
+}
+/* Ukuran tombol aksi disamakan biar rata meski jumlah huruf beda (Bayar/Nabung/Sisihkan/Atur) */
+.zakat-card #payZakatBtn,
+.zakat-card #payEmergencyFundBtn,
+#salaryFundCard #paySalaryFundBtn,
+#autoDebitCard #openAutoDebitBtn {
+  min-width: 92px !important;
+  width: 92px !important;
+  text-align: center !important;
+  justify-content: center !important;
+}
+/* Warna beda tiap tombol */
+.zakat-card #payZakatBtn {
+  background: #f59e0b !important;
+  color: #fff !important;
+}
+.zakat-card #payEmergencyFundBtn {
+  background: var(--blue) !important;
+  color: #fff !important;
+}
+/* Rapikan section toggle button di salaryFundCard */
+#salaryFundCard .section-toggle {
+  padding: 3px 10px !important;
+  font-size: 11px !important;
+  min-height: 0 !important;
+}
+
+/* Card warna ungu muda agar muncul berbeda dari Dana Darurat */
+#salaryFundCard {
+  border-color: #e9d5ff !important;
+  background: #faf5ff !important;
+}
+#pageHome #salaryFundCard {
+  margin-bottom: 8px !important;
+  padding: 12px !important;
+}
+
+/* Section title ungu */
+#salaryFundCard .section-title {
+  color: #7c3aed !important;
+}
+
+/* Progress Bar */
+.salary-fund-progress-wrap {
+  margin-top: 8px;
+}
+.salary-fund-progress-bar {
+  width: 100%;
+  height: 8px;
+  background: #ede9fe;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.salary-fund-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #7c3aed 0%, #a855f7 100%);
+  border-radius: 999px;
+  transition: width 0.4s cubic-bezier(.4,0,.2,1);
+  max-width: 100%;
+}
+
+/* Tombol Sisihkan ukurannya sama dengan Nabung di Dana Darurat */
+#salaryFundCard #paySalaryFundBtn {
+  min-height: 28px !important;
+  height: 28px !important;
+  min-width: 92px !important;
+  width: 92px !important;
+  padding: 0 !important;
+  font-size: 12.1px !important;
+  font-weight: 700 !important;
+  border-radius: 999px !important;
+  line-height: 28px !important;
+  background: #7c3aed !important;
+  text-align: center !important;
+  justify-content: center !important;
+}
+
+/* Tombol Atur Auto Debet Harian: ditaruh di dalam (muncul pas card dibuka), ukuran sama kecilnya seperti tombol section lain */
+#autoDebitCard #openAutoDebitBtn {
+  min-height: 28px !important;
+  height: 28px !important;
+  min-width: 92px !important;
+  width: 92px !important;
+  padding: 0 !important;
+  font-size: 12.1px !important;
+  font-weight: 700 !important;
+  border-radius: 999px !important;
+  line-height: 28px !important;
+  background: #b45309 !important;
+  color: #fff !important;
+  text-align: center !important;
+  justify-content: center !important;
+}
+
+/* Stat grid di dalam card Dana Gaji */
+#salaryFundCard .zakat-grid .stat {
+  border-color: #e9d5ff !important;
+  background: #f5f3ff !important;
+}
+#salaryFundCard .zakat-grid .stat b {
+  color: #7c3aed !important;
+}
+
+/* Modal Dana Gaji progress bar di modal */
+#salaryFundModal .salary-fund-progress-bar {
+  background: #ede9fe;
+}
+
+/* Rapikan section toggle button di salaryFundCard */
+#salaryFundCard .section-toggle {
+  padding: 3px 10px !important;
+  font-size: 11px !important;
+  min-height: 0 !important;
+}
+
+
+/* Memo Brutalism */
+.memo-brutalist {
+  background: #FF4500 !important;
+  border: 3px solid #000 !important;
+  box-shadow: 4px 4px 0px #000 !important;
+  color: #fff !important;
+  border-radius: 0px !important;
+  padding: 12px !important;
+}
+.memo-brutalist b {
+  white-space: normal !important;
+  word-break: break-word !important;
+  color: #fff !important;
+  text-shadow: 1px 1px 0 #000 !important;
+  font-weight: 900 !important;
+  font-size: 15.4px !important;
+}
+.memo-brutalist small {
+  color: #FFE0CC !important;
+  font-weight: bold !important;
+}
+
+.hutang-brutalist {
+  background: #FF0000 !important;
+  border: 2px solid #000 !important;
+  box-shadow: 2px 2px 0px #000 !important;
+  color: #fff !important;
+  border-radius: 0px !important;
+  padding: 12px !important;
+}
+.hutang-brutalist b {
+  white-space: normal !important;
+  word-break: break-word !important;
+  color: #fff !important;
+  text-shadow: 1px 1px 0 #000 !important;
+  font-weight: 900 !important;
+  font-size: 15.4px !important;
+}
+.hutang-brutalist small {
+  color: #FFCCCC !important;
+  font-weight: bold !important;
+}
+.hutang-brutalist .num {
+  font-size: 19.8px !important;
+  color: #fff !important;
+  text-shadow: 1px 1px 0 #000 !important;
+  font-weight: 900 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+/* ===== Auto Debet Harian: toggle switch ===== */
+.ad-switch{position:relative;display:inline-block;width:46px;height:26px;flex-shrink:0}
+.ad-switch input{opacity:0;width:0;height:0}
+.ad-slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#e5e7eb;transition:.2s;border-radius:999px}
+.ad-slider:before{position:absolute;content:"";height:20px;width:20px;left:3px;bottom:3px;background:#fff;transition:.2s;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.ad-switch input:checked + .ad-slider{background:#16a34a}
+.ad-switch input:checked + .ad-slider:before{transform:translateX(20px)}
+
+/* ===== Card ringkasan di Home (Zakat Mal, Dana Darurat, Dana Gaji Karyawan,
+   Auto Debet Harian, Hutang Uang Aktif, Buku Piutang & Kasbon):
+   dinaikkan ~20% dari ukuran kecil sebelumnya ===== */
+#pageHome .zakat-card,
+#pageHome .debt-card {
+  padding: 8.5px !important;
+  margin-bottom: 7px !important;
+}
+#pageHome .zakat-header { margin-bottom: 7px !important; gap: 7px !important; }
+#pageHome .zakat-grid { gap: 6px !important; margin-top: 7px !important; }
+#pageHome .home-section .home-section-body { margin-top: 7px !important; padding-top: 6px !important; }
+
+/* Judul kartu */
+#pageHome .zakat-card .section-title { font-size: 12.1px !important; margin: 0 0 4px !important; }
+#pageHome .debt-title { font-size: 11px !important; margin-bottom: 1px !important; }
+
+/* Angka besar (Rp ...) */
+#pageHome #zakatAmountLarge,
+#pageHome #emergencyFundAmountLarge,
+#pageHome #salaryFundAmountLarge,
+#pageHome #autoDebitAmountLarge {
+  font-size: 17.6px !important;
+}
+#pageHome .debt-amount { font-size: 17.6px !important; }
+
+/* Teks keterangan kecil di bawah angka */
+#pageHome .zakat-card .small,
+#pageHome .debt-card .small,
+#pageHome #debtTodayInfo,
+#pageHome .debt-note {
+  font-size: 12.7px !important;
+  margin-top: 3px !important;
+  line-height: 1.3 !important;
+}
+
+/* Grid stat di dalam card (Terkumpul, Kurang, Terpotong, dll) */
+#pageHome .zakat-card .stat b,
+#pageHome .debt-card .stat b,
+#pageHome .grid2.debt-extra .stat b,
+#pageHome .stat.debt-extra b {
+  font-size: 14.3px !important;
+}
+#pageHome .zakat-card .stat span,
+#pageHome .debt-card .stat span,
+#pageHome .grid2.debt-extra .stat span,
+#pageHome .stat.debt-extra span {
+  font-size: 10.5px !important;
+}
+
+/* Tombol mini Pinjam/Catat di card Hutang & Piutang */
+#pageHome .debt-actions .debt-mini-btn {
+  font-size: 11.6px !important;
+  padding: 5px 8px !important;
+}
+
+/* ===== Fitur Ganti Font Aplikasi (Kids Word <-> Font HP/Sistem) ===== */
+body.font-mode-system {
+  --font: var(--font-system) !important;
+  --mono: var(--font-system) !important;
+}
+body.font-mode-opensans {
+  --font: var(--font-opensans) !important;
+  --mono: var(--font-opensans) !important;
+}
+body.font-mode-misans {
+  --font: var(--font-misans) !important;
+  --mono: var(--font-misans) !important;
+}
+#fontSwitchBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 11px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.4);
+  background: rgba(255,255,255,0.18);
+  color: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+#fontSwitchBtn:active { opacity: .8; }
+
+/* Sisa Operasional dibikin collapsible: card jadi block, baris ringkas tetap flex row */
+#operationalCard.ops-status-card {
+  display: block !important;
+}
+
+/* Badges & controls for Dana Darurat + Tabungan Emas */
+.ef-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: #dbeafe;
+  color: #1d4ed8;
+  margin-left: 4px;
+}
+.gold-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: #fef3c7;
+  color: #92400e;
+  margin-left: 4px;
+}
+.gold-sell-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: #dcfce7;
+  color: #15803d;
+  margin-left: 4px;
+}
+.gold-action-grid-4 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.gold-live-mini-btn.sell {
+  background: #15803d;
+  color: #fff;
+  border-color: #15803d;
+}
+.ef-mini-btn {
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 800;
+  border-radius: 10px;
+  border: 1px solid #bfdbfe;
+  background: #fff;
+  color: #1d4ed8;
+  cursor: pointer;
+}
+.ef-mini-btn.primary {
+  background: #1d4ed8;
+  color: #fff;
+  border-color: #1d4ed8;
+}

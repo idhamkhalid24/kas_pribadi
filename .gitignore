@@ -1,0 +1,30 @@
+# Backups & archives (jangan upload zip backup ke repo publik)
+*.zip
+*.tar.gz
+*.7z
+*.apk
+
+# Database dumps, data pribadi & SQL setup
+*.sql
+*.sqlite
+*.db
+*.csv
+
+# Internal notes & scratch
+README_DEPLOY.txt
+extracted_styles.txt
+scratch/
+
+# Secrets, env, certificates
+.env
+.env.*
+*.pem
+*.key
+*firebase-adminsdk*.json
+google-services.json
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
