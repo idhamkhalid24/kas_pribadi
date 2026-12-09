@@ -960,6 +960,31 @@
         </div>
       </div>
 
+      <!-- Pantau Saham IDX (BRIS.JK, dll) -->
+      <div id="stockWatchCard" class="zakat-card home-section is-collapsed" style="border-color:#a7f3d0;background:#ecfdf5">
+        <div onclick="toggleHomeSection('stockWatchCard')" style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;cursor:pointer">
+          <div style="min-width:0;flex:1">
+            <div class="section-title" style="margin:0 0 4px;color:#047857">Saham IDX Watchlist (BRIS.JK)</div>
+            <div id="stockPrimaryPrice" class="num" style="font-size:22px;font-weight:500;color:#065f46">Memuat...</div>
+            <div id="stockPrimaryMeta" class="small" style="margin-top:3px;color:#047857;font-weight:800">BRIS.JK · Memuat harga bursa IDX...</div>
+          </div>
+          <div class="section-action-stack" onclick="event.stopPropagation()">
+            <span id="stockWatchStatus" class="gold-live-badge" style="background:#fff;color:#047857;border-color:#6ee7b7">IDX</span>
+          </div>
+        </div>
+        <div class="home-section-body">
+          <div id="stockWatchList" style="display:flex;flex-direction:column;gap:8px;margin-top:10px"></div>
+          <div style="display:flex;gap:6px;margin-top:10px;align-items:center">
+            <input id="stockAddTickerInput" type="text" placeholder="Tambah kode IDX (cth: ANTM, BBCA)" style="flex:1;min-width:0;font-size:12px" onkeydown="if(event.key==='Enter'){event.preventDefault();addIdxWatchTicker();}">
+            <button type="button" class="mini-btn" style="background:#059669;color:#fff;border:none;white-space:nowrap;padding:10px 12px" onclick="addIdxWatchTicker()">+ Tambah</button>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px">
+            <div id="stockWatchUpdatedInfo" class="small" style="color:#047857;font-weight:700">Sumber: Yahoo Finance (IDX) · Cache 5 mnt</div>
+            <button type="button" class="mini-btn" style="white-space:nowrap" onclick="refreshStockWatchlist(true)">Refresh Saham</button>
+          </div>
+        </div>
+      </div>
+
 
       <!-- Hidden elements tetap ada agar JS tidak error -->
       <div id="todayIncomeCard" class="hidden"></div>
@@ -1454,6 +1479,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=ef-gold-20261209_02"></script>
+<script src="assets/js/app.js?v=ef-gold-20261209_03"></script>
 </body>
 </html>

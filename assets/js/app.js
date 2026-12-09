@@ -75,6 +75,7 @@ async function refreshKasApp(){
     try{await loadExpenseCategories();}catch(e){console.warn('Refresh kategori gagal:',e)}
     try{await loadZakatHistory();}catch(e){console.warn('Refresh zakat gagal:',e)}
     try{await refreshGoldPrice(false);}catch(e){console.warn('Refresh harga emas gagal:',e)}
+    try{await refreshStockWatchlist(false);}catch(e){console.warn('Refresh saham IDX gagal:',e)}
     if(firebaseDb){
       await refreshFirebaseRowsOnce(getLocalDateString(),'today');
       if(currentPage==='firebase')await refreshFirebaseRowsOnce(firebaseUploadDate||getLocalDateString(),'selected');
@@ -240,6 +241,11 @@ const PEGADAIAN_GOLD_FETCH_ROUTES=[
   {kind:'gold_spot_backup',url:GOLD_SPOT_BACKUP_API,label:'Spot Dunia 24K (Cadangan - goldprice.dev)'}
 ];
 let goldPriceState={price:0,buyback:0,source:'',recordedDate:'',updatedAt:'',cached:false,manual:false,isFallback:false,url:''};
+
+const STOCK_WATCHLIST_KEY='kas_stock_watchlist_v1';
+const STOCK_QUOTES_CACHE_KEY='kas_stock_quotes_cache_v1';
+const IDX_STOCK_API=ROCKY_STAFF_NOTIFY_WORKER_BASE_URL+'/idx-stock';
+let stockWatchlistState={tickers:['BRIS.JK','BBRI.JK'],items:{},updatedAtMs:0,cached:false,busy:false};
 let goldPriceBusy=false;
 let goldBuySyncing=false;
 let goldBuyMode='gram';
@@ -795,6 +801,131 @@ function renderGoldSection(){
     else $('goldBuySource').innerText=state&&state.price?`Sumber: ${state.source||'-'}${state.cached?' (cache terakhir)':''}${state.manual?' (manual)':''}`:'Sumber: -';
   }
   updateGoldBuyPreview();
+}
+function normalizeKasIdxTicker(raw){
+  const clean=String(raw||'').trim().toUpperCase().replace(/[^A-Z0-9.]/g,'');
+  if(!clean)return '';
+  return clean.includes('.')?clean:`${clean}.JK`;
+}
+function restoreStockWatchlistState(){
+  try{
+    const savedList=JSON.parse(localStorage.getItem(STOCK_WATCHLIST_KEY)||'null');
+    if(Array.isArray(savedList)&&savedList.length){
+      stockWatchlistState.tickers=[...new Set(savedList.map(normalizeKasIdxTicker).filter(Boolean))].slice(0,6);
+    }
+  }catch(e){}
+  if(!stockWatchlistState.tickers.length)stockWatchlistState.tickers=['BRIS.JK'];
+  try{
+    const cached=JSON.parse(localStorage.getItem(STOCK_QUOTES_CACHE_KEY)||'null');
+    if(cached&&cached.items&&typeof cached.items==='object'){
+      stockWatchlistState.items=cached.items;
+      stockWatchlistState.updatedAtMs=Number(cached.updatedAtMs||0);
+      stockWatchlistState.cached=true;
+    }
+  }catch(e){}
+}
+function saveStockWatchlistState(){
+  try{
+    localStorage.setItem(STOCK_WATCHLIST_KEY,JSON.stringify(stockWatchlistState.tickers));
+    localStorage.setItem(STOCK_QUOTES_CACHE_KEY,JSON.stringify({items:stockWatchlistState.items,updatedAtMs:stockWatchlistState.updatedAtMs}));
+  }catch(e){}
+}
+function renderStockWatchSection(){
+  const primaryTicker=stockWatchlistState.tickers[0]||'BRIS.JK';
+  const primary=stockWatchlistState.items[primaryTicker]||Object.values(stockWatchlistState.items||{}).find(x=>x&&x.ok);
+  const priceEl=$('stockPrimaryPrice'),metaEl=$('stockPrimaryMeta'),stEl=$('stockWatchStatus'),listEl=$('stockWatchList'),updEl=$('stockWatchUpdatedInfo');
+  if(priceEl){
+    priceEl.innerText=primary&&primary.price?formatRupiah(primary.price):'Belum ada data';
+  }
+  if(metaEl){
+    if(primary&&primary.ok){
+      const ch=Number(primary.change||0),pct=Number(primary.changePercent||0);
+      const sign=ch>0?'+':'';
+      const arrow=ch>0?'▲':(ch<0?'▼':'•');
+      metaEl.innerText=`${primary.symbol} · ${arrow} ${sign}${pct.toFixed(2)}% (${sign}${Math.round(ch)}) · ${primary.name}`;
+      metaEl.style.color=ch>0?'#047857':(ch<0?'#dc2626':'#047857');
+    }else{
+      metaEl.innerText=`${primaryTicker} · Ketuk Refresh Saham untuk memuat`;
+    }
+  }
+  if(stEl&&!stockWatchlistState.busy){
+    stEl.innerText=primary&&primary.ok?(stockWatchlistState.cached?'CACHE':'LIVE'):'IDX';
+  }
+  if(updEl){
+    const dt=stockWatchlistState.updatedAtMs?new Date(stockWatchlistState.updatedAtMs).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}):'-';
+    updEl.innerText=`Sumber: Yahoo Finance (IDX) · Update ${dt}`;
+  }
+  if(listEl){
+    listEl.innerHTML=stockWatchlistState.tickers.map(sym=>{
+      const q=stockWatchlistState.items[sym];
+      const canDel=stockWatchlistState.tickers.length>1;
+      const delBtn=canDel?`<button type="button" onclick="removeIdxWatchTicker('${escapeHtml(sym)}')" style="border:none;background:rgba(239,68,68,.12);color:#dc2626;border-radius:8px;padding:3px 7px;font-size:11px;font-weight:800;cursor:pointer">×</button>`:'';
+      if(!q||!q.ok){
+        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:rgba(255,255,255,.78);border:1px solid #a7f3d0;border-radius:12px;padding:9px 10px"><div><b style="font-size:13px;color:#065f46">${escapeHtml(sym)}</b><div class="small" style="color:#64748b">${escapeHtml(q?.error||'Menunggu data...')}</div></div>${delBtn}</div>`;
+      }
+      const ch=Number(q.change||0),pct=Number(q.changePercent||0);
+      const sign=ch>0?'+':'';
+      const badgeColor=ch>0?'#047857':(ch<0?'#dc2626':'#475569');
+      const badgeBg=ch>0?'rgba(16,185,129,.14)':(ch<0?'rgba(239,68,68,.14)':'rgba(100,116,139,.12)');
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:rgba(255,255,255,.84);border:1px solid #a7f3d0;border-radius:12px;padding:9px 10px">
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <b style="font-size:13px;color:#065f46">${escapeHtml(q.shortCode||q.symbol)}</b>
+            <span style="font-size:10.5px;padding:2px 7px;border-radius:999px;font-weight:800;background:${badgeBg};color:${badgeColor}">${sign}${pct.toFixed(2)}% (${sign}${Math.round(ch)})</span>
+          </div>
+          <div class="small" style="color:#475569;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(q.name)} · Range ${Math.round(q.dayLow||q.price)}–${Math.round(q.dayHigh||q.price)}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <b class="num" style="font-size:13.5px;color:#065f46">${formatRupiah(q.price)}</b>
+          ${delBtn}
+        </div>
+      </div>`;
+    }).join('');
+  }
+}
+async function refreshStockWatchlist(showMsg=false){
+  if(stockWatchlistState.busy)return;
+  stockWatchlistState.busy=true;
+  const stEl=$('stockWatchStatus');
+  if(stEl)stEl.innerText='UPDATE';
+  try{
+    const syms=stockWatchlistState.tickers.join(',')||'BRIS.JK';
+    const res=await fetchGoldUrl(`${IDX_STOCK_API}?symbols=${encodeURIComponent(syms)}`,8000);
+    const json=await res.json().catch(()=>null);
+    if(!res.ok||!json||!json.ok||!Array.isArray(json.items))throw new Error(json?.error||'Gagal memuat saham IDX');
+    json.items.forEach(it=>{if(it&&it.symbol)stockWatchlistState.items[it.symbol]=it;});
+    stockWatchlistState.updatedAtMs=Number(json.updatedAtMs||Date.now());
+    stockWatchlistState.cached=false;
+    saveStockWatchlistState();
+    renderStockWatchSection();
+    if(showMsg)showToast('Harga saham IDX berhasil direfresh');
+  }catch(e){
+    console.warn('Refresh saham IDX gagal:',e);
+    renderStockWatchSection();
+    if(showMsg)showToast('Gagal refresh saham IDX: '+(e.message||e),4500);
+  }finally{
+    stockWatchlistState.busy=false;
+    renderStockWatchSection();
+  }
+}
+function addIdxWatchTicker(){
+  const inp=$('stockAddTickerInput');
+  const sym=normalizeKasIdxTicker(inp?.value||'');
+  if(!sym)return showToast('Isi kode saham IDX dulu, misal BRIS atau BBRI');
+  if(!stockWatchlistState.tickers.includes(sym)){
+    if(stockWatchlistState.tickers.length>=6)return showToast('Maksimal 6 kode saham di watchlist');
+    stockWatchlistState.tickers.push(sym);
+    saveStockWatchlistState();
+  }
+  if(inp)inp.value='';
+  renderStockWatchSection();
+  refreshStockWatchlist(true);
+}
+function removeIdxWatchTicker(sym){
+  if(stockWatchlistState.tickers.length<=1)return showToast('Minimal sisakan 1 kode saham');
+  stockWatchlistState.tickers=stockWatchlistState.tickers.filter(x=>x!==sym);
+  saveStockWatchlistState();
+  renderStockWatchSection();
 }
 function getGoldMinGram(){return 0.01}
 function getGoldPresetValues(){
@@ -3861,6 +3992,7 @@ function render(){
   renderDebtSummary();
   renderPiutangPage();
   renderGoldSection();
+  renderStockWatchSection();
   renderCashDrawerPage();
 
   // Ringkasan dashboard utama: semua data yang sudah masuk Supabase.
@@ -6515,6 +6647,7 @@ async function initApp(){try{if(!initSupabase())return;
   try{await loadGoldPurchases();}catch(e){console.warn('Tabel gold_purchases belum siap:',e)}
   try{await loadCashDrawerAudits();}catch(e){console.warn('Tabel audit cash fisik belum siap:',e)}
   restoreGoldPriceCache();
+  restoreStockWatchlistState();
   try{await loadExpenseCategories();await ensureDefaultExpenseCategories();await migrateLegacyExpenseCategories();}catch(e){console.warn('Kategori belum siap:',e)}
   await migrateLegacyEmergencyAndGoldFromTransactions();
   try{await loadSalaryTargets();}catch(e){console.warn('Salary targets gagal diload',e)}
@@ -6537,8 +6670,9 @@ async function initApp(){try{if(!initSupabase())return;
   if(nb)nb.style.opacity='1';
   if(st)st.innerText='Aman';
   if(sb){sb.style.background='';sb.style.color='';}
-  render();renderCashFisik();renderGoldSection();
+  render();renderCashFisik();renderGoldSection();renderStockWatchSection();
   refreshGoldPrice(false);
+  refreshStockWatchlist(false);
   // Supabase Realtime: auto-refresh saat ada perubahan transaksi
   try{
     supabaseClient.channel('rh-tx-realtime')
