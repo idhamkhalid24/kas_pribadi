@@ -234,10 +234,12 @@ const GOLD_MANUAL_PRICE_KEY='kas_gold_manual_price_v1';
 // jadi app mengambilnya lewat 1 proxy milik kamu. Proxy hanya boleh mengembalikan data Pegadaian.
 const PEGADAIAN_GOLD_PAGE='https://pegadaian.co.id/harga-emas';
 const PEGADAIAN_GOLD_API='https://pegadaian-proxy.vercel.app/api/harga-emas';
+const GOLD_SPOT_BACKUP_API=ROCKY_STAFF_NOTIFY_WORKER_BASE_URL+'/gold-spot';
 const PEGADAIAN_GOLD_FETCH_ROUTES=[
-  {kind:'pegadaian_proxy',url:PEGADAIAN_GOLD_API,label:'Pegadaian Tring'}
+  {kind:'pegadaian_proxy',url:PEGADAIAN_GOLD_API,label:'Pegadaian Tring'},
+  {kind:'gold_spot_backup',url:GOLD_SPOT_BACKUP_API,label:'Spot Dunia 24K (Cadangan - goldprice.dev)'}
 ];
-let goldPriceState={price:0,buyback:0,source:'',recordedDate:'',updatedAt:'',cached:false,manual:false,url:''};
+let goldPriceState={price:0,buyback:0,source:'',recordedDate:'',updatedAt:'',cached:false,manual:false,isFallback:false,url:''};
 let goldPriceBusy=false;
 let goldBuySyncing=false;
 let goldBuyMode='gram';
@@ -452,7 +454,7 @@ function saveManualGoldPrice(price){
 function buildGoldState(price,source,url='',extra={}){
   const p=Math.round(Number(price||0));
   if(!Number.isFinite(p)||p<=0)return null;
-  return {price:p,buyback:Number(extra.buyback||0)||0,source:source||'Harga Emas',recordedDate:extra.recordedDate||'',updatedAt:new Date().toISOString(),cached:false,manual:!!extra.manual,url:url||''};
+  return {price:p,buyback:Number(extra.buyback||0)||0,source:source||'Harga Emas',recordedDate:extra.recordedDate||'',updatedAt:new Date().toISOString(),cached:false,manual:!!extra.manual,isFallback:!!extra.isFallback,url:url||''};
 }
 function parseGoldNumber(value){
   if(typeof value==='number')return Number.isFinite(value)?value:0;
@@ -489,7 +491,17 @@ function parsePegadaianProxyGold(json={},url=''){
   const price=beliGram>0?beliGram:(beli001>0?beli001*100:0);
   const buyback=jualGram>0?jualGram:(jual001>0?jual001*100:0);
   if(!price)return null;
-  return buildGoldState(price,json.sumber||fallback?.sumber||'Pegadaian Tring',PEGADAIAN_GOLD_PAGE,{buyback,recordedDate:json.tanggal||json.recordedDate||json.timestamp||''});
+  return buildGoldState(price,json.sumber||fallback?.sumber||'Pegadaian Tring',PEGADAIAN_GOLD_PAGE,{buyback,recordedDate:json.tanggal||json.recordedDate||json.timestamp||'',isFallback:Boolean(json.isFallback)});
+}
+function parseGoldSpotBackup(json={}){
+  const price=parseGoldNumber(json.price||json.beli_per_gram||0);
+  if(!Number.isFinite(price)||price<=100000)return null;
+  const buyback=parseGoldNumber(json.jual_per_gram||0);
+  return buildGoldState(price,json.source||json.sumber||'Spot Dunia 24K (Cadangan - goldprice.dev)','https://goldprice.dev/',{
+    buyback:buyback>0?buyback:0,
+    recordedDate:String(json.recordedDate||'').slice(0,10),
+    isFallback:true
+  });
 }
 function findPegadaianPriceNear(text,keywords=[]){
   const src=String(text||'').replace(/&nbsp;/gi,' ').replace(/\s+/g,' ');
@@ -584,37 +596,44 @@ function getActiveGoldPrice(){
 }
 async function fetchGoldPrice(){
   let lastErr=null;
+  let allPegadaianFailed=false;
   for(const route of PEGADAIAN_GOLD_FETCH_ROUTES){
     try{
       const res=await fetchGoldUrl(route.url);
       const json=await res.json();
-      // Kalau proxy bilang harga_tersedia:false → semua sumber mati, jangan pakai cache
-      if(json.harga_tersedia===false){
+      if(route.kind==='pegadaian_proxy'&&json&&json.harga_tersedia===false){
+        allPegadaianFailed=true;
         throw Object.assign(new Error(json.message||'Harga tidak tersedia. Semua sumber sedang tidak dapat diakses.'),{semua_gagal:true});
       }
       if(!res.ok)throw new Error('HTTP '+res.status);
-      const picked=parsePegadaianProxyGold(json,route.url);
+      const picked=route.kind==='gold_spot_backup'?parseGoldSpotBackup(json):parsePegadaianProxyGold(json,route.url);
       if(picked&&picked.price>0){goldPriceState=picked;saveGoldPriceCache();return picked;}
-      throw new Error(json.message||'Format harga Pegadaian tidak cocok');
+      throw new Error(json?.error||json?.message||'Format harga emas tidak cocok');
     }catch(e){
       lastErr=e;
-      console.warn('Harga emas Pegadaian gagal dari proxy '+(route.url||''),e);
-      // Kalau semua sumber proxy mati, langsung lempar error tanpa coba cache
-      if(e.semua_gagal)throw e;
+      console.warn(`Harga emas gagal dari ${route.label||route.url}:`,e);
     }
   }
-  const cached=restoreGoldPriceCache();
-  if(cached&&cached.price)return cached;
-  throw lastErr||new Error('Harga emas Pegadaian tidak tersedia');
+  if(!allPegadaianFailed){
+    const cached=restoreGoldPriceCache();
+    if(cached&&cached.price)return cached;
+  }
+  throw lastErr||new Error('Harga emas Pegadaian & cadangan tidak tersedia');
 }
 async function refreshGoldPrice(showMsg=false){
   if(goldPriceBusy)return;
   goldPriceBusy=true;
   const st=$('goldPriceStatus');if(st)st.innerText='UPDATE';
   try{
-    await fetchGoldPrice();
+    const picked=await fetchGoldPrice();
     renderGoldSection();
-    if(showMsg)showToast('Harga emas Pegadaian Tring berhasil direfresh');
+    if(showMsg){
+      if(picked&&picked.isFallback){
+        showToast('Pegadaian sedang gangguan — pakai cadangan '+String(picked.source||'Spot Dunia 24K'),5000);
+      }else{
+        showToast('Harga emas Pegadaian Tring berhasil direfresh');
+      }
+    }
   }catch(e){
     restoreGoldPriceCache();
     renderGoldSection();
@@ -739,12 +758,12 @@ function renderGoldSection(){
   if(infoEl){
     if(state&&state.price){
       const date=String(state.recordedDate||state.updatedAt||'').slice(0,10);
-      const mode=state.manual?'Manual':(state.cached?'Cache terakhir':'Realtime');
+      const mode=state.manual?'Manual':(state.cached?'Cache terakhir':(state.isFallback?'Cadangan':'Realtime'));
       infoEl.innerText=`${mode} · ${state.source||'Harga Emas'}${date?' · '+date:''}`;
     }else infoEl.innerText='Klik Refresh atau isi harga manual saat Beli';
   }
   if(statusEl){
-    statusEl.innerText=state&&state.price?(state.manual?'MANUAL':(state.cached?'CACHE':'LIVE')):'OFF';
+    statusEl.innerText=state&&state.price?(state.manual?'MANUAL':(state.cached?'CACHE':(state.isFallback?'CADANGAN':'LIVE'))):'OFF';
   }
   const activePrice=getActiveGoldPrice();
   const remainingGram=Number(summary.remainingGram||0);
