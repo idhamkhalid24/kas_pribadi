@@ -13,8 +13,52 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="assets/css/style.css?v=modern-banking-fix11-20260622">
   <link rel="stylesheet" href="assets/css/new_override.css?v=ef-collapse-20261206">
+  <style id="kasPinLockStyle">
+    /* PIN login gate: aplikasi tersembunyi sampai PIN benar */
+    body.kas-locked main.app, body.kas-locked nav.nav, body.kas-locked button.fab { display:none !important; }
+    #kasPinLock { display:none; }
+    body.kas-locked #kasPinLock {
+      display:flex; position:fixed; inset:0; z-index:9999;
+      align-items:center; justify-content:center; padding:20px;
+      background:#f0f2ec;
+    }
+    .kas-pin-card {
+      width:100%; max-width:360px; background:#ffffff; border:1px solid #e2e6db;
+      border-radius:16px; padding:28px 22px; text-align:center;
+      box-shadow:0 8px 24px rgba(26,31,24,.10);
+    }
+    .kas-pin-card h1 { font-size:26px; color:#1a1f18; margin:0 0 2px; }
+    .kas-pin-card .kas-pin-sub { color:#4a5247; font-size:13px; font-weight:700; margin-bottom:18px; }
+    .kas-pin-card label { display:block; font-size:12px; font-weight:800; letter-spacing:.06em; color:#4a5247; margin-bottom:8px; }
+    #kasPinInput {
+      width:100%; box-sizing:border-box; text-align:center; font-size:28px;
+      letter-spacing:10px; padding:12px 8px 12px 18px; border:2px solid #e2e6db;
+      border-radius:12px; outline:none; background:#f7f8f4; color:#1a1f18;
+    }
+    #kasPinInput:focus { border-color:#1a7a4a; background:#ffffff; }
+    #kasPinBtn {
+      width:100%; margin-top:14px; padding:14px; border:0; border-radius:12px;
+      background:#1a7a4a; color:#ffffff; font-size:16px; font-weight:800; cursor:pointer;
+    }
+    #kasPinBtn:disabled { opacity:.55; cursor:wait; }
+    #kasPinError { display:none; margin-top:12px; color:#c0392b; font-size:13px; font-weight:700; }
+    .kas-pin-note { margin-top:16px; color:#8a9487; font-size:12px; line-height:1.5; }
+  </style>
 </head>
-<body>
+<body class="kas-locked">
+  <!-- ====== PIN LOGIN GATE ====== -->
+  <div id="kasPinLock" role="dialog" aria-modal="true" aria-labelledby="kasPinTitle">
+    <div class="kas-pin-card">
+      <h1 id="kasPinTitle">alfajri Finance</h1>
+      <div class="kas-pin-sub">Finance &amp; Zakat</div>
+      <label for="kasPinInput">MASUKKAN PIN KAS PRIBADI</label>
+      <input type="password" id="kasPinInput" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" maxlength="8" placeholder="••••••" aria-label="PIN Kas Pribadi">
+      <button type="button" id="kasPinBtn" onclick="submitKasPinLogin()">Buka Aplikasi</button>
+      <p id="kasPinError" role="alert"></p>
+      <p class="kas-pin-note">PIN yang sama dengan PIN untuk hapus / restore data.<br>Data keuangan tidak dimuat sebelum PIN benar.</p>
+    </div>
+  </div>
+
   <!-- ====== MODALS ====== -->
 
   <!-- Modal Auto Debet Harian -->
@@ -821,6 +865,7 @@
         <div class="top-actions">
           <button class="refresh-btn" type="button" onclick="openBackupModal()">Backup</button>
           <button id="kasRefreshBtn" class="refresh-btn" type="button" onclick="refreshKasApp()">Refresh</button>
+          <button id="kasLockBtn" class="refresh-btn" type="button" onclick="lockKasApp()" title="Kunci aplikasi">Kunci</button>
           <div id="statusBadge" class="pill"><span id="statusText">Aman</span></div>
         </div>
       </div>
@@ -1479,6 +1524,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=ef-gold-20261209_03"></script>
+<script src="assets/js/app.js?v=pin-login-20261214"></script>
 </body>
 </html>

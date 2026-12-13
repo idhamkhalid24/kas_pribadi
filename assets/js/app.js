@@ -6633,6 +6633,107 @@ function toggleAppFont(){
 }
 applyFontMode();
 
+
+/* ===== PIN LOGIN GATE =====
+   Aplikasi dikunci di layar PIN sebelum data Supabase dimuat.
+   PIN diverifikasi server lewat endpoint yang sama dengan PIN hapus/restore
+   (ROCKY_KAS_VERIFY_PIN_URL); PIN mentah tidak disimpan di mana pun.
+   Token sesi disimpan di sessionStorage: tab ditutup = terkunci lagi. */
+let kasAppStarted=false,kasPinLoginBusy=false,kasPinFailCount=0,kasPinLockUntil=0;
+function kasTokenLooksValid(){
+  if(!kasSessionToken)return false;
+  try{
+    const parts=String(kasSessionToken).split('.');
+    if(parts.length===3){
+      const payload=JSON.parse(atob(parts[1].replace(/-/g,'+').replace(/_/g,'/')));
+      if(payload&&payload.exp&&Number(payload.exp)*1000<=Date.now()){
+        kasSessionToken='';
+        try{sessionStorage.removeItem('rocky_kas_session_token_v1');}catch(e){}
+        return false;
+      }
+    }
+  }catch(e){}
+  return true;
+}
+function showKasPinLock(message){
+  document.body.classList.add('kas-locked');
+  const err=$('kasPinError');
+  if(err){
+    if(message){err.textContent=message;err.style.display='block';}
+    else{err.textContent='';err.style.display='none';}
+  }
+  const input=$('kasPinInput');
+  if(input){input.value='';setTimeout(()=>input.focus(),80);}
+}
+function hideKasPinLock(){
+  document.body.classList.remove('kas-locked');
+  const err=$('kasPinError');
+  if(err){err.textContent='';err.style.display='none';}
+  const input=$('kasPinInput');
+  if(input)input.value='';
+}
+function lockKasApp(){
+  kasSessionToken='';
+  try{sessionStorage.removeItem('rocky_kas_session_token_v1');}catch(e){}
+  showKasPinLock('');
+}
+async function submitKasPinLogin(){
+  if(kasPinLoginBusy)return;
+  const now=Date.now();
+  if(now<kasPinLockUntil){
+    showKasPinLock('Terlalu banyak PIN salah. Coba lagi dalam '+Math.ceil((kasPinLockUntil-now)/1000)+' detik.');
+    return;
+  }
+  const input=$('kasPinInput'),btn=$('kasPinBtn');
+  const pin=String(input?input.value:'').replace(/\D/g,'').trim();
+  if(!pin){showKasPinLock('Masukkan PIN terlebih dahulu.');return;}
+  kasPinLoginBusy=true;
+  if(btn){btn.disabled=true;btn.textContent='Memeriksa...';}
+  try{
+    const res=await fetch(ROCKY_KAS_VERIFY_PIN_URL,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({pin})
+    });
+    const data=await res.json().catch(()=>null);
+    if(res.ok&&data&&data.ok&&data.sessionToken){
+      kasSessionToken=String(data.sessionToken);
+      try{sessionStorage.setItem('rocky_kas_session_token_v1',kasSessionToken);}catch(e){}
+      kasPinFailCount=0;kasPinLockUntil=0;
+      hideKasPinLock();
+      if(!kasAppStarted){kasAppStarted=true;initApp();}
+    }else{
+      kasPinFailCount++;
+      if(kasPinFailCount>=3){
+        const waitSec=Math.min(60,5*Math.pow(2,kasPinFailCount-3));
+        kasPinLockUntil=Date.now()+waitSec*1000;
+        showKasPinLock('PIN salah. Tunggu '+waitSec+' detik sebelum mencoba lagi.');
+      }else{
+        showKasPinLock((data&&data.error)||'PIN salah. Silakan coba lagi.');
+      }
+    }
+  }catch(err){
+    showKasPinLock('Gagal verifikasi PIN ke server. Periksa koneksi internet, lalu coba lagi.');
+  }finally{
+    kasPinLoginBusy=false;
+    if(btn){btn.disabled=false;btn.textContent='Buka Aplikasi';}
+  }
+}
+function startKasPinGate(){
+  const input=$('kasPinInput');
+  if(input){
+    input.addEventListener('input',()=>{input.value=input.value.replace(/\D/g,'');});
+    input.addEventListener('keydown',(e)=>{if(e.key==='Enter')submitKasPinLogin();});
+  }
+  if(kasTokenLooksValid()){
+    hideKasPinLock();
+    kasAppStarted=true;
+    initApp();
+  }else{
+    showKasPinLock('');
+  }
+}
+
 async function initApp(){try{if(!initSupabase())return;
   // Tampilkan loading saat fetch Supabase
   const nb=$('netBalance');if(nb){nb.innerText='Memuat...';nb.style.opacity='0.5';}
@@ -6688,7 +6789,7 @@ async function initApp(){try{if(!initSupabase())return;
       .on('postgres_changes',{event:'*',schema:'public',table:GOLD_PURCHASES_TABLE,filter:`owner_id=eq.${OWNER_ID}`},()=>{scheduleFinanceRealtimeRefresh();})
       .subscribe();
   }catch(e){console.warn('Realtime tidak aktif:',e);}
-  showToast('Supabase tersambung')}catch(e){console.error(e);showToast('Gagal konek: '+e.message,6000)}}initApp();
+  showToast('Supabase tersambung')}catch(e){console.error(e);showToast('Gagal konek: '+e.message,6000)}}startKasPinGate();
 
 // ============================================================
 // GLOBAL MODAL KEYBOARD FIX (addition, tidak mengubah logic lama)
