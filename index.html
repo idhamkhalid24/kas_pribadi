@@ -361,7 +361,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px">
         <div>
           <h3>Pengurangan Cash</h3>
-          <small class="small" style="color:var(--blue);font-weight:700;display:block;margin-top:2px">QRIS &amp; Tabungan tidak dihitung pengeluaran bisnis</small>
+          <small class="small" style="color:var(--blue);font-weight:700;display:block;margin-top:2px">QRIS, Tabungan &amp; Restock tidak dihitung pengeluaran bisnis. Restock mengurangi Saldo Bersih, bukan laci hari ini.</small>
         </div>
         <button class="x" style="font-size:26.4px" onclick="closeCashOutModal()">×</button>
       </div>
@@ -375,12 +375,18 @@
           <div>QRIS: <span id="cashOutModalQris" class="num" style="color:var(--blue)">Rp 0</span></div>
           <div>Tabungan: <span id="cashOutModalTabungan" class="num" style="color:#854d0e">Rp 0</span></div>
           <div>Withdraw Bonus: <span id="cashOutModalBonus" class="num" style="color:#059669">Rp 0</span></div>
+          <div>Restock (bukan laci): <span id="cashOutModalRestock" class="num" style="color:#7c3aed">Rp 0</span></div>
         </div>
       </div>
 
-      <div class="cashout-type-row">
+      <div class="cashout-type-row" style="grid-template-columns:1fr 1fr 1fr">
         <button id="cashout-type-qris" class="cashout-type-btn active" onclick="setCashOutType('qris')">📱 QRIS</button>
         <button id="cashout-type-tabungan" class="cashout-type-btn" onclick="setCashOutType('tabungan')">🏦 Tabungan</button>
+        <button id="cashout-type-restock" class="cashout-type-btn" onclick="setCashOutType('restock')">🛍️ Restock</button>
+      </div>
+      <div id="cashOutRestockBox" class="hidden" style="background:#f5f3ff;border:1px solid #ddd6fe;border-radius:var(--r-lg);padding:10px 12px;margin-bottom:10px">
+        <div class="field" style="margin-bottom:8px"><label class="small" style="font-weight:800;color:#5b21b6">Tanggal restock</label><input type="date" id="cashOutDate"></div>
+        <div id="cashOutRestockSplit" class="small" style="font-weight:700;color:#5b21b6;line-height:1.6">Isi total belanja restock. Otomatis dipecah: dari Saldo Bersih + Hutang Modal bila kurang.</div>
       </div>
       <div class="field"><input type="text" id="cashOutDesc" placeholder="Keterangan (opsional)"></div>
       <div class="field amount-wrap">
@@ -398,6 +404,26 @@
       </div>
       <div id="cashOutTodayList" style="max-height:40vh;overflow-y:auto"></div>
       <button class="btn secondary" onclick="closeCashOutModal()" style="margin-top:14px">Tutup</button>
+    </div>
+  </div>
+
+  <!-- Modal Saldo & Stok Awal (snapshot restock) -->
+  <div id="restockSnapshotModal" class="modal hidden">
+    <div class="box" style="max-width:420px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+        <div>
+          <h3>Saldo &amp; Stok Awal</h3>
+          <small class="small" style="color:#7c3aed;font-weight:700;display:block;margin-top:2px">Tersimpan permanen · aman saat Hapus Data Full · nominal rupiah penuh</small>
+        </div>
+        <button class="x" style="font-size:26.4px" onclick="closeRestockSnapshotModal()">×</button>
+      </div>
+      <div class="field"><label class="small" style="font-weight:800">Saldo Awal (dompet sebelum data bulan ini)</label><input type="number" id="snapshotSaldoAwal" placeholder="Contoh: 2000000"></div>
+      <div class="field"><label class="small" style="font-weight:800">Modal Stok Awal (nilai modal barang di rak)</label><input type="number" id="snapshotStokAwal" placeholder="Contoh: 5000000"></div>
+      <div class="small" style="font-weight:700;color:var(--ink2);line-height:1.6;margin-bottom:12px">Saldo Bersih = Saldo Awal + pemasukan − pengeluaran − restock + hutang aktif. Modal di Stok = Stok Awal + restock − 80% omzet. Saat Hapus Data Full, snapshot ini otomatis diperbarui dari saldo &amp; stok akhir bulan.</div>
+      <div class="row">
+        <button class="btn secondary" onclick="closeRestockSnapshotModal()">Batal</button>
+        <button class="btn" style="background:#7c3aed" onclick="saveRestockSnapshotManual()">💾 Simpan</button>
+      </div>
     </div>
   </div>
 
@@ -940,6 +966,10 @@
             <b id="cashOutBonusTotal" class="breakdown-val num" style="color:#059669" onclick="openCashOutModal()">Rp 0</b>
           </div>
           <div class="breakdown-row">
+            <span class="breakdown-label">Restock Hari Ini (bukan laci)</span>
+            <b id="cashOutRestockTotal" class="breakdown-val num" style="color:#7c3aed" onclick="openCashOutModal()">Rp 0</b>
+          </div>
+          <div class="breakdown-row">
             <span class="breakdown-label">Selisih Cash Fisik</span>
             <b id="cashDrawerAdjustmentTotal" class="breakdown-val num" style="color:var(--muted)" onclick="openCashDrawerAuditModal()">Rp 0</b>
           </div>
@@ -948,6 +978,19 @@
       </div>
 
 
+
+      <!-- Modal di Stok (estimasi) -->
+      <div id="modalStokCard" class="stat" style="margin-bottom:8px;border-color:#ddd6fe;background:#f5f3ff">
+        <div class="ef-total-head">
+          <span>Modal di Stok (estimasi)</span>
+          <b id="modalStokTotal" class="num" style="color:#7c3aed;font-size:16.5px">Rp 0</b>
+        </div>
+        <div id="modalStokInfo" class="small" style="color:#5b21b6;font-weight:700;margin-top:4px;line-height:1.5">Stok awal + restock − 80% omzet. Belum termasuk stok lama sebelum seed diatur.</div>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <button class="btn secondary" style="width:auto;padding:6px 12px" onclick="openCashOutModal();setCashOutType('restock')">+ Catat Restock</button>
+          <button class="btn secondary" style="width:auto;padding:6px 12px" onclick="openRestockSnapshotModal()">Atur Saldo &amp; Stok Awal</button>
+        </div>
+      </div>
 
       <!-- Total Dana Darurat Terkumpul -->
       <div id="emergencyFundTotalCard" class="stat home-section is-collapsed" onclick="toggleHomeSection('emergencyFundTotalCard')" style="cursor:pointer;margin-bottom:8px;border-color:#bfdbfe;background:var(--blue-light)">
@@ -1408,6 +1451,8 @@
         <div class="report-kpi"><span>Cash Out</span><b id="reportCashOut" class="num gold">Rp 0</b></div>
         <div class="report-kpi"><span>Laba 20%</span><b id="reportProfit20" class="num blue">Rp 0</b></div>
         <div class="report-kpi"><span>Sisa Operasional</span><b id="reportOpsRemain" class="num green">Rp 0</b></div>
+        <div class="report-kpi"><span>Restock (bukan pengeluaran)</span><b id="reportRestock" class="num" style="color:#7c3aed">Rp 0</b></div>
+        <div class="report-kpi"><span>Hutang Modal Aktif</span><b id="reportHutangModal" class="num" style="color:#92400e">Rp 0</b></div>
       </div>
 
       <div class="card">
