@@ -395,7 +395,7 @@ function getExpenseCategoryName(t={}){
   if(!t||t.type!=='expense')return '';
   if(isCashDrawerAdjustmentTx(t))return CASH_DRAWER_MINUS_CATEGORY_NAME;
   if(isCashOut(t)){
-    const type=getCashOutType(t);return type==='qris'?'Cash Out QRIS':type==='tabungan'?'Cash Out Tabungan':type==='restock'?'Belanja Restock':'Cash Out Lainnya';
+    const type=getCashOutType(t);return type==='qris'?'Cash Out QRIS':type==='tabungan'?'Cash Out Tabungan':'Cash Out Lainnya';
   }
   if(isGoldPurchaseTx(t))return GOLD_CATEGORY_NAME;
   if(isEmergencyFundTx(t))return EMERGENCY_CATEGORY_NAME;
@@ -1682,146 +1682,6 @@ async function deleteEmergencyFundEntryById(id){
   emergencyFundHistory=(emergencyFundHistory||[]).filter(x=>Number(x.id)!==Number(id));
   persistEmergencyFundLocal(emergencyFundHistory);
 }
-
-// =====================================================
-// SNAPSHOT SALDO & STOK AWAL (RESTOCK)
-// Disimpan di emergency_fund_entries (tabel terlindungi saat Hapus Data Full)
-// dengan target_type khusus dan DIFILTER dari semua total/riwayat Dana Darurat.
-// kind 'in' = positif, 'out' = negatif, amount = nilai absolut.
-// =====================================================
-const RESTOCK_SNAPSHOT_SALDO_TYPE='restock_snapshot_saldo';
-const RESTOCK_SNAPSHOT_STOK_TYPE='restock_snapshot_stok';
-function isRestockSnapshotRecord(r={}){
-  const tt=String(r.target_type||r.targetType||'');
-  return tt===RESTOCK_SNAPSHOT_SALDO_TYPE||tt===RESTOCK_SNAPSHOT_STOK_TYPE;
-}
-function formatBaselineDateLabel(dateStr){
-  const m=String(dateStr||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if(!m)return String(dateStr||'-');
-  const months=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
-  return `${Number(m[3])} ${months[Number(m[2])-1]||m[2]} ${m[1]}`;
-}
-function getRestockSnapshot(){
-  const rows=(emergencyFundHistory||[]).map(normalizeEmergencyFundRecord).filter(isRestockSnapshotRecord);
-  const latest=type=>rows.filter(r=>r.target_type===type).sort((a,b)=>(Number(b.id)||0)-(Number(a.id)||0))[0]||null;
-  const signed=r=>r?(r.kind==='out'?-Math.abs(Number(r.amount||0)):Math.abs(Number(r.amount||0))):0;
-  const saldoRow=latest(RESTOCK_SNAPSHOT_SALDO_TYPE), stokRow=latest(RESTOCK_SNAPSHOT_STOK_TYPE);
-  const baselineMatch=stokRow?String(stokRow.description||'').match(/\[STOK_BASELINE:(\d{4}-\d{2}-\d{2})\]/):null;
-  const baselineDate=baselineMatch?baselineMatch[1]:'';
-  const stokMode=baselineDate?'baseline':'seed';
-  return {saldo:roundRp(signed(saldoRow)),stok:roundRp(signed(stokRow)),stokMode,baselineDate,baselineModal:baselineDate?roundRp(signed(stokRow)):null,date:(saldoRow&&saldoRow.date)||(stokRow&&stokRow.date)||'',month_key:(saldoRow&&saldoRow.month_key)||(stokRow&&stokRow.month_key)||'',hasSnapshot:Boolean(saldoRow||stokRow)};
-}
-async function saveRestockSnapshot(saldo,stok,note='',options={}){
-  if(!supabaseClient)throw new Error('Supabase belum aktif');
-  if(!emergencyFundTableReady){await loadEmergencyFundHistory();}
-  if(!emergencyFundTableReady)throw new Error('Tabel emergency_fund_entries belum siap, snapshot tidak bisa disimpan');
-  const today=getLocalDateString();
-  const old=(emergencyFundHistory||[]).map(normalizeEmergencyFundRecord).filter(isRestockSnapshotRecord);
-  for(const r of old){await deleteEmergencyFundEntryById(r.id);}
-  const baseId=Date.now();
-  const mk=(id,type,val,desc)=>({id,date:today,kind:Number(val)<0?'out':'in',amount:Math.abs(roundRp(val)),month_key:today.slice(0,7),cutoff_date:'',is_auto_target:false,target_type:type,description:desc+(note?` · ${note}`:''),linked_tx_id:null,linked_gold_id:null});
-  const baselineDate=(options&&options.stokMode==='baseline'&&/^\d{4}-\d{2}-\d{2}$/.test(String(options.baselineDate||'')))?String(options.baselineDate):'';
-  await insertEmergencyFundEntry(mk(baseId,RESTOCK_SNAPSHOT_SALDO_TYPE,saldo,'Snapshot Saldo Awal (bukan Dana Darurat)'));
-  await insertEmergencyFundEntry(mk(baseId+1,RESTOCK_SNAPSHOT_STOK_TYPE,stok,baselineDate?`[STOK_BASELINE:${baselineDate}] Snapshot Modal Stok mulai dari nol (bukan Dana Darurat)`:'Snapshot Modal Stok Awal (bukan Dana Darurat)'));
-  await loadEmergencyFundHistory();
-  return getRestockSnapshot();
-}
-function openRestockSnapshotModal(){
-  const snap=getRestockSnapshot();
-  if($('snapshotSaldoAwal'))$('snapshotSaldoAwal').value=snap.saldo||'';
-  if($('snapshotStokAwal'))$('snapshotStokAwal').value=snap.stokMode==='baseline'?'':(snap.stok||'');
-  const info=$('snapshotModeInfo');
-  if(info)info.innerText=snap.stokMode==='baseline'?`Mode aktif: mulai dari nol ${formatBaselineDateLabel(snap.baselineDate)} · stok lama tidak dihitung · hanya restock & penjualan setelah tanggal itu yang dihitung.`:'Mode aktif: Stok Awal manual (seed).';
-  $('restockSnapshotModal')?.classList.remove('hidden');
-}
-async function startModalStokFromZero(){
-  const today=getLocalDateString();
-  const snap=getRestockSnapshot();
-  if(!confirm(`Mulai Modal di Stok dari nol sekarang (${formatBaselineDateLabel(today)})?\n\nStok lama tidak dihitung lagi. Restock dan penjualan pada/sebelum ${formatBaselineDateLabel(today)} tidak masuk Modal di Stok; hanya restock dan penjualan setelah tanggal itu yang dihitung.\n\nSaldo Bersih, laci, laba, dan zakat tidak berubah. Modal di Stok langsung menjadi Rp0.`))return;
-  try{
-    await saveRestockSnapshot(snap.saldo,0,'mulai dari nol, stok lama tidak dihitung',{stokMode:'baseline',baselineDate:today});
-    closeRestockSnapshotModal();
-    render();
-    showToast(`Modal di Stok mulai dari nol ${formatBaselineDateLabel(today)} · stok lama tidak dihitung`,5000);
-  }catch(e){showToast('Gagal mulai dari nol: '+(e.message||e),6000)}
-}
-function closeRestockSnapshotModal(){$('restockSnapshotModal')?.classList.add('hidden')}
-async function saveRestockSnapshotManual(){
-  const saldo=roundRp(Number($('snapshotSaldoAwal')?.value||0));
-  const stok=roundRp(Number($('snapshotStokAwal')?.value||0));
-  if(!confirm(`Simpan Saldo Awal ${formatRupiah(saldo)} dan Modal Stok Awal ${formatRupiah(stok)}?\n\nSaldo Bersih dan Modal di Stok akan langsung berubah mengikuti seed ini. Mode mulai dari nol (bila aktif) diganti mode Stok Awal manual.`))return;
-  try{
-    await saveRestockSnapshot(saldo,stok,'diatur manual');
-    closeRestockSnapshotModal();
-    render();
-    showToast('Saldo & Stok Awal tersimpan, aman saat Hapus Data Full');
-  }catch(e){showToast('Gagal simpan snapshot: '+(e.message||e),6000)}
-}
-function isRestockCashOut(t){return isCashOut(t)&&getCashOutType(t)==='restock'}
-function isHutangModalTx(t){
-  return isDebtTx(t)&&/^Hutang Modal Restock\b/i.test(cleanDebtDesc(t.description||''));
-}
-function getSaldoBersihData(rows=transactions,includeLive=true){
-  let totalIn=0,piutangIn=0,goldSellIn=0,totalOut=0,restockTotal=0;
-  (rows||[]).forEach(t=>{
-    if(t.type==='income'){
-      if(isPiutangPaymentTx(t))piutangIn+=Number(t.amount||0);
-      else if(isGoldSellTx(t))goldSellIn+=Number(t.amount||0);
-      else totalIn+=Number(t.amount||0);
-    }else if(isRestockCashOut(t)){
-      restockTotal+=Number(t.amount||0);
-    }else if(isBusinessExpense(t)){
-      totalOut+=Number(t.amount||0);
-    }
-  });
-  const today=getLocalDateString();
-  const fbTodayVal=includeLive?Number(todayFirebaseIncomeTotal||0):0;
-  const uploadedToday=getUploadedFirebaseTransaction(today);
-  const liveToday=(fbTodayVal>0&&!uploadedToday)?fbTodayVal:0;
-  const debtSummary=getDebtSummary(rows);
-  const debtBalance=debtSummary.borrowed-debtSummary.paid;
-  const snap=getRestockSnapshot();
-  const net=roundRp(snap.saldo+totalIn+liveToday+piutangIn+goldSellIn-totalOut-restockTotal+debtBalance);
-  return {net,totalIn,totalInWithLive:totalIn+liveToday,liveToday,piutangIn,goldSellIn,totalOut,restockTotal,debtBalance,debtSummary,saldoAwal:snap.saldo};
-}
-function getModalStokData(rows=transactions,includeLive=true){
-  const snap=getRestockSnapshot();
-  const baselineDate=snap.stokMode==='baseline'?snap.baselineDate:'';
-  let omzet=0,restockTotal=0;
-  (rows||[]).forEach(t=>{
-    if(baselineDate&&!(String(t.date||'').slice(0,10)>baselineDate))return;
-    if(t.type==='income'&&!isPiutangPaymentTx(t)&&!isGoldSellTx(t)&&!isCashDrawerAdjustmentTx(t))omzet+=Number(t.amount||0);
-    else if(isRestockCashOut(t))restockTotal+=Number(t.amount||0);
-  });
-  const today=getLocalDateString();
-  const fbTodayVal=includeLive?Number(todayFirebaseIncomeTotal||0):0;
-  if(fbTodayVal>0&&!getUploadedFirebaseTransaction(today)&&(!baselineDate||today>baselineDate))omzet+=fbTodayVal;
-  const stok=roundRp(snap.stok+restockTotal-omzet*0.8);
-  return {stok,stokAwal:snap.stok,restockTotal,omzet,terjualModal:roundRp(omzet*0.8),hasSnapshot:snap.hasSnapshot,stokMode:snap.stokMode,baselineDate};
-}
-function calcRestockSaldo(total,saldo){
-  const t=Math.max(0,roundRp(total));
-  const saldoBefore=roundRp(saldo);
-  return {total:t,saldoBefore,saldoAfter:saldoBefore-t};
-}
-function getModalBelumBalik(rows=transactions,includeLive=true){
-  return Math.max(0,-getSaldoBersihData(rows,includeLive).net);
-}
-function renderModalStokCard(){
-  const d=getModalStokData();
-  const el=$('modalStokTotal');if(el){el.innerText=formatRupiah(d.stok);el.style.color=d.stok<0?'var(--red)':'#7c3aed';}
-  const info=$('modalStokInfo');
-  if(info){
-    const parts=d.stokMode==='baseline'
-      ?[`mulai dari nol ${formatBaselineDateLabel(d.baselineDate)}`,'stok lama tidak dihitung',`restock setelahnya ${formatRupiah(d.restockTotal)}`,`modal terjual ±${formatRupiah(d.terjualModal)} (80% omzet setelahnya)`]
-      :[`Stok awal ${formatRupiah(d.stokAwal)}`,`restock ${formatRupiah(d.restockTotal)}`,`modal terjual ±${formatRupiah(d.terjualModal)} (80% omzet)`];
-    const modalBelumBalik=getModalBelumBalik();if(modalBelumBalik>0)parts.push(`Saldo Bersih minus ${formatRupiah(modalBelumBalik)} (modal belum balik)`);
-    if(!d.hasSnapshot)parts.push('seed belum diatur, stok lama belum termasuk');
-    if(d.stok<0)parts.push('estimasi minus: seed stok terlalu kecil / margin beda / ada restock belum tercatat');
-    info.innerText=parts.join(' · ');
-  }
-}
-
 async function saveEmergencyFundHistory(history){
   if(!supabaseClient||!emergencyFundTableReady)return;
   const rows=(history||[]).map(normalizeEmergencyFundRecord);
@@ -1927,7 +1787,7 @@ function getEmergencyCashFisikForDate(date){
     .filter(t=>t&&isOpsExpense(t)&&String(t.date||'').slice(0,10)===day)
     .reduce((sum,t)=>sum+Number(t.amount||0),0);
   const cashOutTotal=rows
-    .filter(t=>t&&isCashOut(t)&&!isRestockCashOut(t)&&String(t.date||'').slice(0,10)===day)
+    .filter(t=>t&&isCashOut(t)&&String(t.date||'').slice(0,10)===day)
     .reduce((sum,t)=>sum+Number(t.amount||0),0);
   const base=Math.max(0,roundRp(serverIncome-opsTotal-cashOutTotal));
   const adjustment=getCashDrawerAppliedAdjustmentForDate(day);
@@ -1945,7 +1805,7 @@ function getEmergencyServerIncome(monthKey=getEmergencyMonthKey()){
 }
 function getEmergencyFundTotals(){
   if(emergencyFundTableReady){
-    const rows=(emergencyFundHistory||[]).map(normalizeEmergencyFundRecord).filter(r=>!isRestockSnapshotRecord(r));
+    const rows=(emergencyFundHistory||[]).map(normalizeEmergencyFundRecord);
     const totalIn=roundRp(rows.filter(r=>r.kind!=='out').reduce((s,r)=>s+Number(r.amount||0),0));
     const totalOut=roundRp(rows.filter(r=>r.kind==='out').reduce((s,r)=>s+Number(r.amount||0),0));
     const balance=roundRp(totalIn-totalOut);
@@ -3483,25 +3343,6 @@ async function requestClearAll(){
     }
   });
 }
-async function checkSyncBeforeFullReset(){
-  // Validasi omzet Server Pusat sebulan penuh (semua tanggal data yang ada, sebelum hari ini).
-  const dates=(transactions||[]).map(t=>String(t.date||'').slice(0,10)).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
-  const today=getLocalDateString();
-  const start=dates[0]||today;
-  const end=getWibDateOffsetString(-1);
-  if(end<start)return {ok:true,missing:[],diff:[],note:'Tidak ada tanggal final untuk dicek.'};
-  if(!firebaseDb)return {ok:false,missing:[],diff:[],note:'Server Pusat belum aktif, sync tidak bisa diverifikasi.'};
-  const rows=normalizeFirebaseRows(await fetchFirebaseRowsByRange(start,end));
-  const grouped={};
-  rows.forEach(t=>{if(t.dateKey&&t.dateKey<=end)grouped[t.dateKey]=(grouped[t.dateKey]||0)+Number(t.amount||0)});
-  const missing=[],diff=[];
-  Object.keys(grouped).sort().forEach(date=>{
-    const uploaded=getUploadedFirebaseTransaction(date);
-    if(!uploaded)missing.push(date);
-    else if(Number(uploaded.amount||0)!==Number(grouped[date]||0))diff.push(date);
-  });
-  return {ok:!missing.length&&!diff.length,missing,diff,start,end,note:missing.length||diff.length?`${missing.length} tanggal belum upload, ${diff.length} tanggal selisih (${start} s.d ${end}).`:`Sync omzet ${start} s.d ${end} valid.`};
-}
 async function requestFullReset(){
   openPasswordModal(async()=>{
     const totalTx=(transactions||[]).length;
@@ -3527,27 +3368,14 @@ async function requestFullReset(){
       '✓ auto_debit_settings (Status: ' + autoDebitLabel + ')\n' +
       '✓ expense_categories (' + totalCat + ' Kategori Pengeluaran)\n' +
       '✓ Hutang Uang BELUM LUNAS (Sisa: ' + formatRupiah(activeDebt) + ')\n' +
-      '✓ Snapshot Saldo & Stok Awal (diperbarui otomatis dari saldo/stok akhir sebelum hapus)\n' +
       '✓ Buku Piutang BELUM LUNAS (' + unpaidRec + ' data)\n\n' +
       'Total transaksi yang akan dicek: ' + totalTx + ' data.\n\n' +
       'Lanjutkan?'
     );
     if(!ok1)return;
-    let syncCheck;
-    try{syncCheck=await checkSyncBeforeFullReset();}catch(e){syncCheck={ok:false,missing:[],diff:[],note:'Gagal cek sync Server Pusat: '+(e.message||e)};}
-    if(!syncCheck.ok){
-      const override=confirm(`PERINGATAN SYNC BELUM VALID!\n\n${syncCheck.note}\n${syncCheck.missing.length?'Belum upload: '+syncCheck.missing.join(', ')+'\n':''}${syncCheck.diff.length?'Selisih: '+syncCheck.diff.join(', ')+'\n':''}\nKalau data admin/Server Pusat dihapus duluan, tanggal yang belum terkunci tidak bisa disync lagi dan snapshot Saldo Awal jadi kurang.\n\nSebaiknya batalkan, sync dulu sampai valid. Tetap lanjut hapus full?`);
-      if(!override)return;
-    }
-    const saldoData=getSaldoBersihData(transactions,false);
-    const stokData=getModalStokData(transactions,false);
-    // Hutang aktif tetap hidup setelah hapus full, jadi seed saldo tidak boleh ikut menghitungnya (nanti dobel).
-    const seedSaldo=roundRp(saldoData.net-saldoData.debtBalance);
-    const seedStok=roundRp(stokData.stok);
-    const ok2=confirm(`Konfirmasi terakhir: data yang dihapus tidak bisa dikembalikan dari aplikasi.\n\n${syncCheck.note}\nSnapshot yang disimpan sebelum hapus:\n• Saldo Awal bulan berikutnya: ${formatRupiah(seedSaldo)}\n• Modal Stok Awal: ${formatRupiah(seedStok)}\n• Hutang aktif tetap dipertahankan: ${formatRupiah(getDebtSummary().active)} \n\nTetap hapus semua data?`);
+    const ok2=confirm('Konfirmasi terakhir: data yang dihapus tidak bisa dikembalikan dari aplikasi. Tetap hapus semua data?');
     if(!ok2)return;
     try{
-      await saveRestockSnapshot(seedSaldo,seedStok,'snapshot otomatis sebelum Hapus Data Full');
       await clearFullSupabaseData();
       resetLocalAfterFullDelete();
       await loadTransactions();
@@ -3561,7 +3389,7 @@ async function requestFullReset(){
       renderCategorySelects();
       render();
       renderFirebaseUploadCard();
-      showToast('Data bulanan dihapus. Snapshot Saldo & Stok Awal, Dana Darurat, Tabungan Emas, Hutang/Piutang aktif, Auto Debet, & Kategori tetap aman!',5000);
+      showToast('Data bulanan dihapus. Dana Darurat, Tabungan Emas, Hutang/Piutang aktif, Auto Debet, & Kategori tetap aman!');
     }catch(e){showToast('Gagal hapus full: '+e.message)}
   });
 }
@@ -3658,7 +3486,7 @@ function getFilteredTransactions(){
   return transactions.filter(t=>currentFilter==='month'?t.date.startsWith(now.substring(0,7)):currentFilter==='range'?t.date>=s&&t.date<=e:true)
 }
 function getPeriodLabel(){const now=getLocalDateString();if(currentFilter==='today')return `Hari Ini (${now})`;if(currentFilter==='month')return `Bulan Ini`;if(currentFilter==='range')return `${$('filterStartDate').value} s.d ${$('filterEndDate').value}`;return 'Semua Riwayat'}
-function generateWhatsAppReport(){const f=getFilteredTransactions();let ti=0,te=0,tr=0,inc=[],exp=[],rst=[];f.forEach(t=>{if(t.type==='income'){ti+=t.amount;inc.push(`📥 ${t.date} | ${cleanFirebaseDesc(t.description)} | +${formatRupiah(t.amount)}`)}else if(isRestockCashOut(t)){tr+=t.amount;rst.push(`🛍️ ${t.date} | ${cleanCashOutDesc(t.description)} | -${formatRupiah(t.amount)}`)}else if(isBusinessExpense(t)){te+=t.amount;exp.push(`📤 ${t.date} | ${t.description} | -${formatRupiah(t.amount)}`)}});const labaTotal=getTotalProfit();const zakatDue=getCurrentZakatDue();const saldoNow=getSaldoBersihData(transactions,true).net;const stokDataWa=getModalStokData(transactions,true);const stokNow=stokDataWa.stok;const stokNoteWa=stokDataWa.stokMode==='baseline'?` (mulai dari nol ${formatBaselineDateLabel(stokDataWa.baselineDate)}, stok lama tidak dihitung)`:'';const modalBelumBalik=Math.max(0,-saldoNow);let r=`📊 *LAPORAN alfajri*\nPeriode: ${getPeriodLabel()}\n\n💚 Pemasukan: ${formatRupiah(ti)}\n❤️ Pengeluaran: ${formatRupiah(te)}\n🛍️ Restock (bukan pengeluaran): ${formatRupiah(tr)}\n💙 Saldo periode: ${formatRupiah(ti-te-tr)}\n👛 Saldo Bersih sekarang: ${formatRupiah(saldoNow)}\n📦 Modal di Stok (estimasi): ${formatRupiah(stokNow)}${stokNoteWa}\n🧾 Modal belum balik (saldo minus): ${formatRupiah(modalBelumBalik)}\n💜 Laba 20% final s.d H-1: ${formatRupiah(labaTotal)}\n🕌 Zakat wajib final: ${formatRupiah(zakatDue)}\n\n`;if(inc.length)r+=`*PEMASUKAN*\n${inc.join('\n')}\n\n`;if(exp.length)r+=`*PENGELUARAN*\n${exp.join('\n')}\n\n`;if(rst.length)r+=`*RESTOCK*\n${rst.join('\n')}\n\n`;return r+'_Dikirim dari alfajri Finance_'}
+function generateWhatsAppReport(){const f=getFilteredTransactions();let ti=0,te=0,inc=[],exp=[];f.forEach(t=>{if(t.type==='income'){ti+=t.amount;inc.push(`📥 ${t.date} | ${t.description} | +${formatRupiah(t.amount)}`)}else if(isBusinessExpense(t)){te+=t.amount;exp.push(`📤 ${t.date} | ${t.description} | -${formatRupiah(t.amount)}`)}});const labaTotal=getTotalProfit();const zakatDue=getCurrentZakatDue();let r=`📊 *LAPORAN alfajri*\nPeriode: ${getPeriodLabel()}\n\n💚 Pemasukan: ${formatRupiah(ti)}\n❤️ Pengeluaran: ${formatRupiah(te)}\n💙 Saldo: ${formatRupiah(ti-te)}\n💜 Laba 20% final s.d H-1: ${formatRupiah(labaTotal)}\n🕌 Zakat wajib final: ${formatRupiah(zakatDue)}\n\n`;if(inc.length)r+=`*PEMASUKAN*\n${inc.join('\n')}\n\n`;if(exp.length)r+=`*PENGELUARAN*\n${exp.join('\n')}\n\n`;return r+'_Dikirim dari alfajri Finance_'}
 function sendWhatsAppReport(){if(!getFilteredTransactions().length){showToast('Tidak ada transaksi');return}const no=prompt('Nomor WhatsApp tujuan. Kosongkan untuk copy laporan.','');const report=generateWhatsAppReport();if(no&&no.trim()){let n=no.replace(/[^0-9]/g,'');if(n.startsWith('0'))n='62'+n.slice(1);if(!n.startsWith('62'))n='62'+n;window.open(`https://wa.me/${n}?text=${encodeURIComponent(report)}`,'_blank');showToast('Membuka WhatsApp')}else{navigator.clipboard.writeText(report).then(()=>showToast('Laporan disalin')).catch(()=>showToast('Gagal salin'))}}
 
 function isFirebaseUploaded(t){const d=String(t?.description||'');return !!(t&&t.__firebasePreview) || d.startsWith('[FIREBASE:') || d.startsWith('[SERVERPUSAT:')}
@@ -4191,10 +4019,7 @@ function render(){
   const debtSummary=getDebtSummary(dashboardRows);
   const debtBalance=debtSummary.borrowed-debtSummary.paid;
   const profit=totalInWithFirebase*.2;
-  // Saldo Bersih = dompet: Saldo Awal snapshot + pemasukan - pengeluaran - restock + hutang aktif.
-  const saldoData=getSaldoBersihData(dashboardRows,true);
-  const net=saldoData.net;
-  renderModalStokCard();
+  const net=totalInWithFirebase+piutangIn+goldSellIn-totalOut+debtBalance;
   $('totalIncome').innerText=formatRupiah(totalInWithFirebase);
   $('totalExpense').innerText=formatRupiah(todayOut);   // hero: hari ini
   $('autoProfit').innerText=formatRupiah(profit);
@@ -4277,7 +4102,7 @@ function getTransactionDetailMeta(t={}){
   else if(drawer)desc=cleanCashDrawerAdjustmentDesc(t.description);
   else if(autodebit)desc=cleanAutoDebitDesc(t.description);
   else desc=cleanFirebaseDesc(t.description);
-  const label=drawer?(t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME):(goldSell?'Jual Emas -> Kas Utama':(t.type==='income'?(isFirebaseUploaded(t)||t.__firebasePreview?'Pendapatan Server Pusat':'Pendapatan Manual'):(debt?(isHutangModalTx(t)?(isDebtIn(t)?'Hutang Modal Restock':'Bayar Hutang Modal'):(isDebtIn(t)?'Pinjam Uang':'Bayar Pokok Hutang')):getExpenseCategoryName(t))));
+  const label=drawer?(t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME):(goldSell?'Jual Emas -> Kas Utama':(t.type==='income'?(isFirebaseUploaded(t)||t.__firebasePreview?'Pendapatan Server Pusat':'Pendapatan Manual'):(debt?(isDebtIn(t)?'Pinjam Uang':'Bayar Pokok Hutang'):getExpenseCategoryName(t))));
   const isIn=t.type==='income'||isDebtIn(t);
   const sign=isIn?'+':'-';
   const color=t.type==='income'?'var(--green)':(efFunded?'#1d4ed8':(co?'#0369a1':(isDebtIn(t)?'#92400e':(isDebtPay(t)?'#15803d':'var(--red)'))));
@@ -4329,8 +4154,7 @@ function getBackupPayload(){
     cashDrawerAudits:(cashDrawerAudits||[]).map(normalizeCashDrawerAudit),
     expenseCategories:(expenseCategories||[]).map(normalizeCategoryForBackup).filter(c=>c.name),
     receivables:Array.isArray(receivables)?receivables:[],
-    salaryTargets:Array.isArray(salaryTargets)?salaryTargets:[],
-    restockSnapshot:getRestockSnapshot()
+    salaryTargets:Array.isArray(salaryTargets)?salaryTargets:[]
   };
 }
 let pendingXlsxRestorePayload = null;
@@ -4425,8 +4249,7 @@ function parseKasBackupXlsxWorkbook(wb){
         }else if(/cash\s*out/i.test(jenis)){
           type='expense';
           let coType='lainnya';
-          if(/restock/i.test(kat)||/restock/i.test(descRaw))coType='restock';
-          else if(/tabungan/i.test(kat))coType='tabungan';
+          if(/tabungan/i.test(kat))coType='tabungan';
           else if(/qris/i.test(kat))coType='qris';
           description=descRaw.startsWith('[CASHOUT:')?descRaw:`${CASHOUT_PREFIX}${coType}] ${descRaw||kat||'Cash Out'}`;
           category_name=kat||'Cash Out';
@@ -4493,7 +4316,7 @@ function parseKasBackupXlsxWorkbook(wb){
           const row=aoa[r]||[], date=parseExcelDateCell(row[iDate]);
           if(!date)continue;
           const kat=String(row[iKat]||'').trim(), descRaw=String(row[iDesc]||'').trim();
-          const coType=/restock/i.test(kat)?'restock':(/tabungan/i.test(kat)?'tabungan':(/qris/i.test(kat)?'qris':'lainnya'));
+          const coType=/tabungan/i.test(kat)?'tabungan':(/qris/i.test(kat)?'qris':'lainnya');
           txs.push({id:nextId(),date,description:descRaw.startsWith('[CASHOUT:')?descRaw:`${CASHOUT_PREFIX}${coType}] ${descRaw||'Cash Out'}`,amount:parseExcelNumCell(row[iNom]),type:'expense',category_name:kat||'Cash Out'});
         }
       }
@@ -4554,24 +4377,7 @@ function parseKasBackupXlsxWorkbook(wb){
   }
 
   const expenseCategories=Array.from(catNames).map((name,i)=>({id:nextId()+i,name,sort_order:(i+1)*10}));
-  // 5. Snapshot Saldo & Stok Awal
-  let restockSnapshot=null;
-  const sSnap=findSheet('Saldo & Stok Awal','Saldo dan Stok Awal');
-  if(sSnap){
-    const aoa=getRows(sSnap);
-    let saldo=null,stok=null,stokMode='',baselineDate='';
-    aoa.forEach(row=>{
-      const label=normCol((row||[])[0]);
-      const rawVal=String((row||[])[1]??'').trim();
-      const val=parseExcelNumCell((row||[])[1]);
-      if(label.startsWith('saldo awal'))saldo=val;
-      if(label.startsWith('modal stok awal'))stok=val;
-      if(label.startsWith('mode modal stok'))stokMode=/baseline|mulai dari nol/i.test(rawVal)?'baseline':'seed';
-      if(label.startsWith('tanggal baseline')){const m=rawVal.match(/\d{4}-\d{2}-\d{2}/);baselineDate=m?m[0]:'';}
-    });
-    if(saldo!==null||stok!==null||stokMode)restockSnapshot={saldo:saldo||0,stok:stok||0,stokMode:stokMode||'seed',baselineDate};
-  }
-  return {app:'alfajri-finance-xlsx-restore',includeServerLock:true,transactions:txs,zakatHistory,expenseCategories,receivables,restockSnapshot};
+  return {app:'alfajri-finance-xlsx-restore',includeServerLock:true,transactions:txs,zakatHistory,expenseCategories,receivables};
 }
 async function handleImportBackupFile(ev){
   const f=ev?.target?.files?.[0];
@@ -4720,7 +4526,7 @@ async function importFromText(){try{const raw=($('importDataText')?.value||'').t
   const parsed=(rawParsed&&rawParsed.backup&&typeof rawParsed.backup==='object')?rawParsed.backup:((rawParsed&&rawParsed.data&&typeof rawParsed.data==='object'&&!Array.isArray(rawParsed.transactions))?rawParsed.data:rawParsed);
   const includeServerLock=Boolean(parsed&&parsed.includeServerLock===true);
   // Support format baru {transactions,zakatHistory,expenseCategories,receivables,salaryTargets}, Excel XLSX parser, dan format lama array transaksi langsung.
-  let importedTx=[], importedZakat=[], importedEmergency=[], importedGold=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[], importedRestockSnapshot=null;
+  let importedTx=[], importedZakat=[], importedEmergency=[], importedGold=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[];
   if(Array.isArray(parsed)){
     importedTx=parsed;
   } else if(parsed&&typeof parsed==='object'&&(Array.isArray(parsed.transactions)||Array.isArray(parsed.zakatHistory)||Array.isArray(parsed.emergencyFundHistory)||Array.isArray(parsed.emergencyFundEntries)||Array.isArray(parsed.goldPurchases)||Array.isArray(parsed.expenseCategories)||Array.isArray(parsed.cashDrawerAudits)||Array.isArray(parsed.receivables)||Array.isArray(parsed.salaryTargets))){
@@ -4732,7 +4538,6 @@ async function importFromText(){try{const raw=($('importDataText')?.value||'').t
     importedCashDrawer=Array.isArray(parsed.cashDrawerAudits)?parsed.cashDrawerAudits:[];
     importedReceivables=Array.isArray(parsed.receivables)?parsed.receivables:[];
     importedSalaryTargets=Array.isArray(parsed.salaryTargets)?parsed.salaryTargets:[];
-    importedRestockSnapshot=(parsed.restockSnapshot&&typeof parsed.restockSnapshot==='object')?parsed.restockSnapshot:null;
   } else throw new Error('format');
   const seenTxIds=new Set();
   importedTx=importedTx.map((t,idx)=>{
@@ -4774,9 +4579,6 @@ async function importFromText(){try{const raw=($('importDataText')?.value||'').t
         recCount=await restoreReceivables(missingRec);
       }
       const salCount=await restoreSalaryTargets(importedSalaryTargets);
-      if(importedRestockSnapshot&&(Number.isFinite(Number(importedRestockSnapshot.saldo))||Number.isFinite(Number(importedRestockSnapshot.stok)))){
-        await saveRestockSnapshot(roundRp(Number(importedRestockSnapshot.saldo||0)),roundRp(Number(importedRestockSnapshot.stok||0)),'restore backup',{stokMode:importedRestockSnapshot.stokMode,baselineDate:importedRestockSnapshot.baselineDate});
-      }
       await Promise.all([loadTransactions(),loadZakatHistory(),loadEmergencyFundHistory(),loadGoldPurchases()]);try{await loadCashDrawerAudits();}catch(e){}try{await loadReceivables();}catch(e){}try{await loadSalaryTargets();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
       renderCategorySelects();render();closeImportModal();
       showToast('Restore berhasil'+(importedTx.length?` · ${importedTx.length} trx`:``)+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(recCount?` · ${recCount} piutang`:``)+(salCount?` · ${salCount} target gaji`:``)+(catCount?` · ${catCount} kategori`:``))
@@ -4802,7 +4604,7 @@ function isDebtIn(t){return t&&t.type===DEBT_IN_TYPE}
 function isDebtPay(t){return t&&t.type===DEBT_PAY_TYPE}
 function isDebtTx(t){return isDebtIn(t)||isDebtPay(t)}
 function isBusinessExpense(t){return !!(t&&t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t))}
-function cleanDebtDesc(desc){return String(desc||'').replace(/^\[HUTANG:(?:PINJAM|BAYAR)\]\s*/,'').replace(/\s*\[RESTOCK-ID:[^\]]+\]\s*/g,' ').trim()}
+function cleanDebtDesc(desc){return String(desc||'').replace(/^\[HUTANG:(?:PINJAM|BAYAR)\]\s*/,'')}
 function buildDebtDesc(prefix,party,note){
   const name=String(party||'').trim()||'Hutang uang';
   const extra=String(note||'').trim();
@@ -4900,7 +4702,7 @@ function renderDebtHistoryList(){
   if(!list)return;
   if(!rows.length){list.innerHTML='<div class="empty">Belum ada hutang</div>';return;}
   list.innerHTML=rows.slice(0,80).map(t=>{
-    const incoming=isDebtIn(t),color=incoming?'#92400e':'#15803d',label=isHutangModalTx(t)?(incoming?'Hutang Modal Restock':'Bayar Hutang Modal'):(incoming?'Pinjam':'Bayar');
+    const incoming=isDebtIn(t),color=incoming?'#92400e':'#15803d',label=incoming?'Pinjam':'Bayar';
     const sign=incoming?'+':'-';
     return `<div class="debt-list-item"><div style="min-width:0;flex:1"><b style="font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(cleanDebtDesc(t.description)||label)}</b><small style="color:var(--muted)">${t.date} · ${label}</small></div><b class="num" style="font-size:13px;color:${color};white-space:nowrap">${sign}${formatRupiah(t.amount).replace('Rp','')}</b><button class="x" onclick="deleteDebtWithPin(${t.id})">×</button></div>`;
   }).join('')+(rows.length>80?`<div class="empty">Ditampilkan 80 dari ${rows.length} data</div>`:'');
@@ -4999,8 +4801,6 @@ async function saveDebtPaymentSimple() {
 }
 
 function deleteDebtWithPin(id){
-  const t=(transactions||[]).find(x=>Number(x.id)===Number(id));
-  if(t&&isHutangModalTx(t)&&!confirm('Ini Hutang Modal dari restock. Menghapusnya tanpa menghapus restock terkait akan membuat Saldo Bersih tidak sinkron. Lanjutkan?'))return;
   closeDebtModal();
   setTimeout(()=>{
     openPasswordModal(async()=>{
@@ -5074,10 +4874,9 @@ async function addOpsExpense(){
 
 
 // =====================================================
-// CASH OUT — satu modal, dua mode dari entry point-nya:
-// + QRIS di card Cash Fisik = input QRIS manual; + Catat Restock di card
-// Modal di Stok = restock. Tidak ada tombol pilih tipe di dalam modal,
-// dan Tabungan manual tidak disediakan (hanya otomatis dari staff).
+// CASH OUT — QRIS / TABUNGAN / LAINNYA
+// Mengurangi CASH FISIK hari ini tapi bukan pengeluaran.
+// Disimpan dengan prefix [CASHOUT:qris], [CASHOUT:tabungan], dll.
 // Type tetap 'expense' tapi DIKECUALIKAN dari semua
 // perhitungan laba, zakat, sisa operasional.
 // =====================================================
@@ -5089,44 +4888,19 @@ function getCashOutType(t){
   const m=String(t.description||'').match(/^\[CASHOUT:(\w+)\]/);
   return m?m[1]:'lainnya';
 }
-function cleanCashOutDesc(desc){return String(desc||'').replace(/^\[CASHOUT:\w+\]\s*/,'').replace(/^\[AUTO-QRIS:[^\]]+\]\s*/,'').replace(/\s*\[RESTOCK-ID:[^\]]+\]\s*/g,' ').trim()}
+function cleanCashOutDesc(desc){return String(desc||'').replace(/^\[CASHOUT:\w+\]\s*/,'').replace(/^\[AUTO-QRIS:[^\]]+\]\s*/,'')}
 
 function setCashOutType(type){
-  // Mode ditentukan entry point: 'qris' dari card Cash Fisik, 'restock' dari card Modal di Stok.
-  currentCashOutType=(type==='restock')?'restock':'qris';
-  const isRestock=currentCashOutType==='restock';
-  const title=$('cashOutModalTitle');
-  if(title)title.innerText=isRestock?'Catat Restock':'Catat QRIS';
-  const sub=$('cashOutModalSubtitle');
-  if(sub){
-    sub.innerText=isRestock
-      ?'Khusus restock. Mengurangi Saldo Bersih, bukan laci hari ini, dan tidak dihitung pengeluaran bisnis.'
-      :'QRIS mengurangi Cash Fisik laci hari ini karena uangnya masuk bank, dan tidak dihitung pengeluaran bisnis.';
-    sub.style.color=isRestock?'#7c3aed':'var(--blue)';
-  }
-  const box=$('cashOutRestockBox');
-  if(box)box.classList.toggle('hidden',!isRestock);
-  if(isRestock){
-    if($('cashOutDate')&&!$('cashOutDate').value)$('cashOutDate').value=getLocalDateString();
-    updateRestockPreview();
-  }
+  currentCashOutType=type;
+  ['qris','tabungan'].forEach(t=>{
+    const el=$('cashout-type-'+t);
+    if(el)el.classList.toggle('active',t===type);
+  });
 }
-function updateRestockPreview(){
-  const el=$('cashOutRestockSplit');if(!el)return;
-  const total=getActualAmount($('cashOutAmount')?.value||'');
-  const saldo=getSaldoBersihData(transactions,true).net;
-  if(!total||total<=0){
-    el.innerText=`Saldo Bersih saat ini ${formatRupiah(saldo)}. Isi total belanja restock; seluruhnya mengurangi Saldo Bersih dan boleh membuatnya minus.`;
-    return;
-  }
-  const rc=calcRestockSaldo(total,saldo);
-  el.innerText=`Saldo Bersih ${formatRupiah(rc.saldoBefore)} − restock ${formatRupiah(rc.total)} = ${formatRupiah(rc.saldoAfter)}. Modal di Stok naik ${formatRupiah(rc.total)}.${rc.saldoAfter<0?' Minus artinya modal belum balik; penjualan berikutnya otomatis menaikkan Saldo Bersih lagi.':''} Laci hari ini tidak berubah, bukan pengeluaran.`;
-}
-function handleCashOutPreview(input){$('cashOutAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):'';if(currentCashOutType==='restock')updateRestockPreview()}
-function openCashOutModal(mode){
+function handleCashOutPreview(input){$('cashOutAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):''}
+function openCashOutModal(){
   $('cashOutDesc').value='';$('cashOutAmount').value='';$('cashOutAmountPreview').innerText='';
-  if($('cashOutDate'))$('cashOutDate').value=getLocalDateString();
-  setCashOutType(mode==='restock'?'restock':'qris');
+  setCashOutType('qris');
   renderCashOutTodayList();
   renderCashFisik();
   $('cashOutModal').classList.remove('hidden');
@@ -5145,8 +4919,8 @@ function renderCashOutTodayList(){
   const total=rows.reduce((s,t)=>s+Number(t.amount||0),0);
   const te=$('cashOutTodayTotal');if(te)te.innerText=formatRupiah(total);
   const list=$('cashOutTodayList');if(!list)return;
-  if(!rows.length){list.innerHTML='<div class="empty" style="font-size:12px;padding:14px;text-align:center;color:#758071">Belum ada QRIS/Tabungan/Bonus/Restock hari ini</div>';return;}
-  const typeLabel={qris:'QRIS',tabungan:'Tabungan',bonus:'Bonus Kasir',restock:'Restock',lainnya:'Lainnya'};
+  if(!rows.length){list.innerHTML='<div class="empty" style="font-size:12px;padding:14px;text-align:center;color:#758071">Belum ada QRIS/Tabungan/Bonus hari ini</div>';return;}
+  const typeLabel={qris:'QRIS',tabungan:'Tabungan',bonus:'Bonus Kasir',lainnya:'Lainnya'};
   list.innerHTML=rows.map(t=>{
     const tp=getCashOutType(t);
     const desc=cleanCashOutDesc(t.description)||typeLabel[tp]||tp;
@@ -5156,7 +4930,7 @@ function renderCashOutTodayList(){
     const action=locked
       ? `<span class="cashout-badge ${tp}" style="${badgeStyle}font-size:9px;white-space:nowrap">${isBonus?'🔒 Staff Bonus':'🔒 Staff'}</span>`
       : `<button class="x" style="color:var(--red);font-size:18px;padding:4px 8px" onclick="deleteCashOutWithPin(${t.id})">×</button>`;
-    const sub=isAutoQrisCashOut(t)?'QRIS otomatis · hapus dari aplikasi staff':(isBonus?'Persetujuan Admin · Uang laci':(tp==='restock'?'Mengurangi Saldo Bersih · bukan laci':t.date));
+    const sub=isAutoQrisCashOut(t)?'QRIS otomatis · hapus dari aplikasi staff':(isBonus?'Persetujuan Admin · Uang laci':t.date);
     return `<div class="cashout-list-item"><div style="min-width:0;flex:1;display:flex;align-items:center;gap:7px"><span class="cashout-badge ${tp}" style="${badgeStyle}">${typeLabel[tp]||tp}</span><div style="min-width:0"><b style="font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(desc)}</b><span style="font-size:10px;color:var(--muted)">${escapeHtml(sub)}</span></div></div><b class="num" style="font-size:14px;color:#2563eb;white-space:nowrap">-${formatRupiah(t.amount).replace('Rp','')}</b>${action}</div>`;
   }).join('');
 }
@@ -5172,8 +4946,6 @@ function deleteCashOutWithPin(id){
     showToast('Penarikan bonus laci dikelola melalui persetujuan Admin.');
     return;
   }
-  const isRestock=t&&isRestockCashOut(t);
-  if(isRestock&&!confirm('Hapus restock ini? Saldo Bersih dan Modal di Stok akan kembali seperti sebelum restock.'))return;
   closeCashOutModal();
   setTimeout(()=>{
     openPasswordModal(async()=>{
@@ -5182,53 +4954,26 @@ function deleteCashOutWithPin(id){
         await loadTransactions();
         render();
         renderCashFisik();
-        showToast(isRestock?'Restock dihapus':'Cash out dihapus');
+        showToast('QRIS/Tabungan dihapus');
       }catch(e){showToast('Gagal hapus: '+e.message)}
-      setTimeout(()=>{openCashOutModal(currentCashOutType);},200);
+      setTimeout(()=>{openCashOutModal();},200);
     });
   },200);
 }
 async function addCashOut(){
-  const type=(currentCashOutType==='restock')?'restock':'qris';
+  const type=currentCashOutType||'qris';
   let desc=$('cashOutDesc').value.trim();
   const amount=getActualAmount($('cashOutAmount').value);
   if(!amount||amount<=0){showToast('Nominal tidak valid');return}
   const today=getLocalDateString();
-  if(type==='restock'){
-    const date=String($('cashOutDate')?.value||today).slice(0,10);
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){showToast('Tanggal restock tidak valid');return}
-    if(date>today){showToast('Tanggal restock tidak boleh di masa depan');return}
-    const saldo=getSaldoBersihData(transactions,true).net;
-    const rc=calcRestockSaldo(amount,saldo);
-    const auditWarn=getLatestCashDrawerAudit(date)?'\n\nPERHATIAN: tanggal ini sudah pernah dicek cash fisiknya. Restock tidak mengubah laci, jadi hasil cek lama tetap berlaku.':'';
-    if(!confirm(`Catat restock ${formatRupiah(rc.total)} tanggal ${date}?\n\nSaldo Bersih: ${formatRupiah(rc.saldoBefore)} − ${formatRupiah(rc.total)} = ${formatRupiah(rc.saldoAfter)}${rc.saldoAfter<0?'\nMinus artinya modal belum balik; penjualan berikutnya otomatis menaikkan Saldo Bersih lagi.':''}\nModal di Stok naik: ${formatRupiah(rc.total)}\n\nBukan pengeluaran, laba/zakat/laci tidak berubah.${auditWarn}`))return;
-    const restockId=Date.now();
-    const note=desc?` · ${desc}`:'';
-    const restockDesc=`${CASHOUT_PREFIX}restock] Belanja Restock total ${formatRupiah(rc.total)} — Saldo Bersih jadi ${formatRupiah(rc.saldoAfter)}${rc.saldoAfter<0?' (modal belum balik)':''}${note} [RESTOCK-ID:${restockId}]`;
-    try{
-      await saveTransaction({id:restockId,date,description:restockDesc,amount:rc.total,type:'expense',category_name:'Belanja Restock'});
-    }catch(e){
-      showToast('Gagal simpan restock: '+e.message,6000);
-      return;
-    }
-    await loadTransactions();
-    render();
-    renderCashOutTodayList();
-    renderCashFisik();
-    $('cashOutDesc').value='';$('cashOutAmount').value='';$('cashOutAmountPreview').innerText='';
-    updateRestockPreview();
-    showToast(rc.saldoAfter<0?`Restock tersimpan. Saldo Bersih ${formatRupiah(rc.saldoAfter)} (modal belum balik).`:'Restock tersimpan dari Saldo Bersih',5000);
-    return;
-  }
-  const fullDesc=`${CASHOUT_PREFIX}qris] ${desc}`;
+  const fullDesc=`${CASHOUT_PREFIX}${type}] ${desc}`;
   try{
     await saveTransaction({id:Date.now(),date:today,description:fullDesc,amount,type:'expense'});
     await loadTransactions();
     render();
     renderCashOutTodayList();
-    renderCashFisik();
     $('cashOutDesc').value='';$('cashOutAmount').value='';$('cashOutAmountPreview').innerText='';
-    showToast('QRIS tersimpan');
+    showToast(`${type==='qris'?'QRIS':'Tabungan'} tersimpan`);
   }catch(e){showToast('Gagal simpan: '+e.message)}
 }
 
@@ -5239,10 +4984,8 @@ function getTodayCashOutTotals(){
   const tabungan=rows.filter(t=>getCashOutType(t)==='tabungan').reduce((s,t)=>s+Number(t.amount||0),0);
   const bonusFromTx=rows.filter(t=>getCashOutType(t)==='bonus').reduce((s,t)=>s+Number(t.amount||0),0);
   const bonus=Math.max(bonusFromTx, Number(window.__todayServerPusatBonusWd||0));
-  const restock=rows.filter(t=>getCashOutType(t)==='restock').reduce((s,t)=>s+Number(t.amount||0),0);
-  const lainnya=rows.filter(t=>!['qris','tabungan','bonus','restock'].includes(getCashOutType(t))).reduce((s,t)=>s+Number(t.amount||0),0);
-  // total = pengurang laci hari ini saja; restock dibayar dari saldo/bank, bukan laci.
-  return {qris,tabungan,bonus,restock,lainnya,total:qris+tabungan+bonus+lainnya};
+  const lainnya=rows.filter(t=>!['qris','tabungan','bonus'].includes(getCashOutType(t))).reduce((s,t)=>s+Number(t.amount||0),0);
+  return {qris,tabungan,bonus,lainnya,total:qris+tabungan+bonus+lainnya};
 }
 
 // =====================================================
@@ -5811,7 +5554,6 @@ function renderCashFisik(){
     if(co.qris>0)parts.push(`QRIS -${formatRupiah(co.qris)}`);
     if(co.tabungan>0)parts.push(`Tabungan -${formatRupiah(co.tabungan)}`);
     if(co.bonus>0)parts.push(`Tarik Bonus -${formatRupiah(co.bonus)}`);
-    if(co.restock>0)parts.push(`Restock ${formatRupiah(co.restock)} (bukan laci)`);
     if(data.adjustmentAmount!==0)parts.push(`Cash fisik ${formatSignedRupiah(data.adjustmentAmount)}`);
     if(manualIncome>0)parts.push(`Manual ${formatRupiah(manualIncome)} tidak masuk cash`);
     infoEl.innerText=parts.length?parts.join(' · '):'Server Pusat - Ops Toko - QRIS - Tabungan - Tarik Bonus · Hutang masuk Saldo Bersih';
@@ -5821,14 +5563,12 @@ function renderCashFisik(){
   const qEl=$('cashOutQrisTotal');if(qEl)qEl.innerText=formatRupiah(co.qris);
   const tEl=$('cashOutTabunganTotal');if(tEl)tEl.innerText=formatRupiah(co.tabungan);
   const bEl=$('cashOutBonusTotal');if(bEl)bEl.innerText=formatRupiah(co.bonus);
-  const rEl=$('cashOutRestockTotal');if(rEl)rEl.innerText=formatRupiah(co.restock||0);
   renderCashDrawerHomeStatus(data);
   // Update modal ringkasan
   const mf=$('cashOutModalFisikTotal');if(mf){mf.innerText=formatRupiah(cashFisik);mf.style.color=cashFisik<0?'var(--red)':'#1d4ed8';}
   const mq=$('cashOutModalQris');if(mq)mq.innerText=formatRupiah(co.qris);
   const mt=$('cashOutModalTabungan');if(mt)mt.innerText=formatRupiah(co.tabungan);
   const mb=$('cashOutModalBonus');if(mb)mb.innerText=formatRupiah(co.bonus);
-  const mr=$('cashOutModalRestock');if(mr)mr.innerText=formatRupiah(co.restock||0);
   renderCashDrawerPreview();
 }
 
@@ -6068,12 +5808,11 @@ function renderFinanceReport(){
   const piutangOffset=Math.min(piutangExpenseTotal, piutangPaymentTotal);
   const expenseTotal=expenses.reduce((s,t)=>s+Number(t.amount||0),0) - piutangOffset;
   const cashOut=rows.filter(t=>isCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const restockTotal=rows.filter(t=>isRestockCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const net=income+piutangPaymentTotal+goldSellTotal-expenseTotal-restockTotal;
+  const net=income+piutangPaymentTotal+goldSellTotal-expenseTotal;
   const profit20=Math.round(income*.2);
   const opsRemain=Math.round(profit20-expenseTotal);
   const set=(id,val,cls)=>{const el=$(id);if(el){el.innerText=formatRupiah(val);if(cls)el.className='num '+cls}};
-  set('reportIncome',income,'green');set('reportExpense',expenseTotal,'red');set('reportNet',net,net>=0?'blue':'red');set('reportCashOut',cashOut,'gold');set('reportProfit20',profit20,'blue');set('reportOpsRemain',opsRemain,opsRemain>=0?'green':'red');set('reportRestock',restockTotal);set('reportModalBelumBalik',getModalBelumBalik());
+  set('reportIncome',income,'green');set('reportExpense',expenseTotal,'red');set('reportNet',net,net>=0?'blue':'red');set('reportCashOut',cashOut,'gold');set('reportProfit20',profit20,'blue');set('reportOpsRemain',opsRemain,opsRemain>=0?'green':'red');
   if($('reportPeriodLabel'))$('reportPeriodLabel').innerText=p.mode==='range'?`${p.start||'-'} s.d ${p.end||'-'}`:p.label;
   if($('reportCount'))$('reportCount').innerText=`${rows.length} data`;
   const byCat={};expenses.forEach(t=>{const nm=getExpenseCategoryName(t);if(!byCat[nm])byCat[nm]={total:0,rows:[]};byCat[nm].total+=Number(t.amount||0);byCat[nm].rows.push(t)});
@@ -6181,7 +5920,6 @@ function getCsvReportTransactions(period){
   return rows.slice().sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||(Number(a.id)||0)-(Number(b.id)||0));
 }
 function getCsvTransactionCategory(t){
-  if(isHutangModalTx(t))return isDebtIn(t)?'Hutang Modal Restock':'Bayar Hutang Modal';
   if(isDebtIn(t))return 'Pinjam Uang';
   if(isDebtPay(t))return 'Bayar Pokok Hutang';
   if(isCashDrawerAdjustmentTx(t))return t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME;
@@ -6189,7 +5927,7 @@ function getCsvTransactionCategory(t){
   if(t.type==='income')return isFirebaseUploaded(t)?'Pendapatan Server Pusat':'Pendapatan Manual';
   if(isCashOut(t)){
     const type=getCashOutType(t);
-    return type==='qris'?'Cash Out QRIS':type==='tabungan'?'Cash Out Tabungan':type==='restock'?'Belanja Restock':'Cash Out Lainnya';
+    return type==='qris'?'Cash Out QRIS':type==='tabungan'?'Cash Out Tabungan':'Cash Out Lainnya';
   }
   if(isEmergencyFundedTx(t))return `${getExpenseCategoryName(t)} (Dana Darurat)`;
   if(t.type==='expense')return getExpenseCategoryName(t);
@@ -6214,7 +5952,7 @@ function buildDailyCsvRows(rows){
   const byDay={};
   rows.forEach(t=>{
     const d=String(t.date||'').slice(0,10)||'-';
-    if(!byDay[d])byDay[d]={fbIncome:0,manualIncome:0,businessExpense:0,cashQris:0,cashTabungan:0,cashRestock:0,cashLainnya:0,opsExpense:0};
+    if(!byDay[d])byDay[d]={fbIncome:0,manualIncome:0,businessExpense:0,cashQris:0,cashTabungan:0,cashLainnya:0,opsExpense:0};
     const amount=Number(t.amount||0);
     if(t.type==='income'){
       if(isFirebaseUploaded(t))byDay[d].fbIncome+=amount;
@@ -6223,7 +5961,6 @@ function buildDailyCsvRows(rows){
       const tp=getCashOutType(t);
       if(tp==='qris')byDay[d].cashQris+=amount;
       else if(tp==='tabungan')byDay[d].cashTabungan+=amount;
-      else if(tp==='restock')byDay[d].cashRestock+=amount;
       else byDay[d].cashLainnya+=amount;
     }else if(t.type==='expense'&&!isEmergencyFundedTx(t)){
       byDay[d].businessExpense+=amount;
@@ -6233,11 +5970,11 @@ function buildDailyCsvRows(rows){
   return Object.keys(byDay).sort().map(d=>{
     const r=byDay[d];
     const totalIncome=r.fbIncome+r.manualIncome;
-    const totalCashOut=r.cashQris+r.cashTabungan+r.cashRestock+r.cashLainnya;
-    const saldoBersih=totalIncome-r.businessExpense-r.cashRestock;
+    const totalCashOut=r.cashQris+r.cashTabungan+r.cashLainnya;
+    const saldoBersih=totalIncome-r.businessExpense;
     const laba20=totalIncome*.2;
     const labaBersih20=laba20-r.businessExpense;
-    return [d,r.fbIncome,r.manualIncome,totalIncome,r.businessExpense,r.opsExpense,r.cashQris,r.cashTabungan,r.cashRestock,r.cashLainnya,totalCashOut,saldoBersih,laba20,labaBersih20];
+    return [d,r.fbIncome,r.manualIncome,totalIncome,r.businessExpense,r.opsExpense,r.cashQris,r.cashTabungan,r.cashLainnya,totalCashOut,saldoBersih,laba20,labaBersih20];
   });
 }
 function csvCell(value){
@@ -6259,13 +5996,12 @@ function downloadCsvReport(){
   const opsExpense=rows.filter(t=>isOpsExpense(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const cashQris=rows.filter(t=>isCashOut(t)&&getCashOutType(t)==='qris').reduce((s,t)=>s+Number(t.amount||0),0);
   const cashTabungan=rows.filter(t=>isCashOut(t)&&getCashOutType(t)==='tabungan').reduce((s,t)=>s+Number(t.amount||0),0);
-  const cashRestock=rows.filter(t=>isRestockCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
-  const cashLainnya=rows.filter(t=>isCashOut(t)&&!['qris','tabungan','restock'].includes(getCashOutType(t))).reduce((s,t)=>s+Number(t.amount||0),0);
-  const totalCashOut=cashQris+cashTabungan+cashRestock+cashLainnya;
+  const cashLainnya=rows.filter(t=>isCashOut(t)&&!['qris','tabungan'].includes(getCashOutType(t))).reduce((s,t)=>s+Number(t.amount||0),0);
+  const totalCashOut=cashQris+cashTabungan+cashLainnya;
   const debtBorrow=rows.filter(isDebtIn).reduce((s,t)=>s+Number(t.amount||0),0);
   const debtPay=rows.filter(isDebtPay).reduce((s,t)=>s+Number(t.amount||0),0);
-  const saldoBersih=totalIncome+piutangPaymentTotal+goldSellTotal-businessExpense-cashRestock;
-  const cashSetelahPindah=saldoBersih-(cashQris+cashTabungan+cashLainnya);
+  const saldoBersih=totalIncome+piutangPaymentTotal+goldSellTotal-businessExpense;
+  const cashSetelahPindah=saldoBersih-totalCashOut;
   const laba20=totalIncome*.2;
   const labaBersih20=laba20-businessExpense;
   const zakatEstimasi=laba20*.025;
@@ -6293,7 +6029,6 @@ function downloadCsvReport(){
     ['Keterangan','Nominal (Rp)'],
     ['Cash Out QRIS',Math.round(cashQris)],
     ['Cash Out Tabungan',Math.round(cashTabungan)],
-    ['Belanja Restock (bukan pengeluaran, mengurangi Saldo Bersih)',Math.round(cashRestock)],
     ['Cash Out Lainnya',Math.round(cashLainnya)],
     ['Total Cash Out',Math.round(totalCashOut)],
     ['Cash Setelah QRIS/Tabungan',Math.round(cashSetelahPindah)],
@@ -6303,15 +6038,9 @@ function downloadCsvReport(){
     ['Pinjaman Uang',Math.round(debtBorrow)],
     ['Bayar Pokok Hutang',Math.round(debtPay)],
     ['Sisa Hutang Aktif Semua Data',Math.round(getDebtSummary().active)],
-    ['Modal Belum Balik (Saldo Bersih Minus)',Math.round(getModalBelumBalik())],
-    ['Saldo Awal Snapshot',Math.round(getRestockSnapshot().saldo)],
-    ['Modal Stok Awal Snapshot',Math.round(getRestockSnapshot().stok)],
-    ['Mode Modal Stok',getRestockSnapshot().stokMode==='baseline'?'Baseline mulai dari nol':'Seed Stok Awal'],
-    ['Tanggal Baseline Modal Stok',getRestockSnapshot().baselineDate||'-'],
-    ['Modal di Stok Estimasi Sekarang',Math.round(getModalStokData(transactions,true).stok)],
     [],
     ['REKAP HARIAN'],
-    ['Tanggal','Pendapatan Server Pusat (Rp)','Pendapatan Manual (Rp)','Total Pendapatan (Rp)','Pengeluaran Bisnis (Rp)','Ops Toko (Rp)','Cash Out QRIS (Rp)','Cash Out Tabungan (Rp)','Belanja Restock (Rp)','Cash Out Lainnya (Rp)','Total Cash Out (Rp)','Saldo Bersih Usaha (Rp)','Laba 20% (Rp)','Laba Bersih 20% (Rp)'],
+    ['Tanggal','Pendapatan Server Pusat (Rp)','Pendapatan Manual (Rp)','Total Pendapatan (Rp)','Pengeluaran Bisnis (Rp)','Ops Toko (Rp)','Cash Out QRIS (Rp)','Cash Out Tabungan (Rp)','Cash Out Lainnya (Rp)','Total Cash Out (Rp)','Saldo Bersih Usaha (Rp)','Laba 20% (Rp)','Laba Bersih 20% (Rp)'],
     ...buildDailyCsvRows(rows).map(r=>r.map(v=>typeof v==='number'?Math.round(v):v)),
     [],
     ['DETAIL TRANSAKSI'],
@@ -6379,7 +6108,6 @@ function getMonthlyReportRows(monthKey){
   return rows.slice().sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||(Number(a.id)||0)-(Number(b.id)||0));
 }
 function getMonthlyReportCategory(t){
-  if(isHutangModalTx(t))return isDebtIn(t)?'Hutang Modal Restock':'Bayar Hutang Modal';
   if(isDebtIn(t))return 'Pinjam Uang';
   if(isDebtPay(t))return 'Bayar Pokok Hutang';
   if(isCashDrawerAdjustmentTx(t))return t.type==='income'?CASH_DRAWER_PLUS_CATEGORY_NAME:CASH_DRAWER_MINUS_CATEGORY_NAME;
@@ -6389,7 +6117,6 @@ function getMonthlyReportCategory(t){
     const type=getCashOutType(t);
     if(type==='qris')return 'Cash Out QRIS';
     if(type==='tabungan')return 'Cash Out Tabungan';
-    if(type==='restock')return 'Belanja Restock';
     return 'Cash Out Lainnya';
   }
   if(isEmergencyFundedTx(t))return `${getExpenseCategoryName(t)} (Dana Darurat)`;
@@ -6436,7 +6163,7 @@ function buildMonthlyDailyRows(rows){
   const byDay={};
   rows.forEach(t=>{
     const d=String(t.date||'').slice(0,10)||'-';
-    if(!byDay[d])byDay[d]={fbLock:0,fbLive:0,manualIncome:0,ops:0,expenseOther:0,cashQris:0,cashTabungan:0,cashRestock:0,cashLainnya:0,count:0};
+    if(!byDay[d])byDay[d]={fbLock:0,fbLive:0,manualIncome:0,ops:0,expenseOther:0,cashQris:0,cashTabungan:0,cashLainnya:0,count:0};
     byDay[d].count++;
     const amount=Number(t.amount||0);
     if(t.type==='income'){
@@ -6447,7 +6174,6 @@ function buildMonthlyDailyRows(rows){
       const type=getCashOutType(t);
       if(type==='qris')byDay[d].cashQris+=amount;
       else if(type==='tabungan')byDay[d].cashTabungan+=amount;
-      else if(type==='restock')byDay[d].cashRestock+=amount;
       else byDay[d].cashLainnya+=amount;
     }else if(isOpsExpense(t)){
       byDay[d].ops+=amount;
@@ -6459,12 +6185,12 @@ function buildMonthlyDailyRows(rows){
     const r=byDay[d];
     const totalIncome=r.fbLock+r.fbLive+r.manualIncome;
     const totalExpense=r.ops+r.expenseOther;
-    const totalCashOut=r.cashQris+r.cashTabungan+r.cashRestock+r.cashLainnya;
-    const saldoBersih=totalIncome-totalExpense-r.cashRestock;
-    const cashSetelahPindah=saldoBersih-(r.cashQris+r.cashTabungan+r.cashLainnya);
+    const totalCashOut=r.cashQris+r.cashTabungan+r.cashLainnya;
+    const saldoBersih=totalIncome-totalExpense;
+    const cashSetelahPindah=saldoBersih-totalCashOut;
     const laba20=totalIncome*.2;
     const labaBersih20=laba20-totalExpense;
-    return [d,r.fbLock,r.fbLive,r.manualIncome,totalIncome,r.ops,r.expenseOther,totalExpense,r.cashQris,r.cashTabungan,r.cashRestock,r.cashLainnya,totalCashOut,saldoBersih,cashSetelahPindah,laba20,labaBersih20,r.count];
+    return [d,r.fbLock,r.fbLive,r.manualIncome,totalIncome,r.ops,r.expenseOther,totalExpense,r.cashQris,r.cashTabungan,r.cashLainnya,totalCashOut,saldoBersih,cashSetelahPindah,laba20,labaBersih20,r.count];
   });
 }
 // DOWNLOAD DETAIL KATEGORI PENGELUARAN XLS
@@ -6585,8 +6311,7 @@ async function downloadMonthlyFinanceReport(){
   const cashOutRows=rows.filter(t=>isCashOut(t));
   const cashQrisRows=cashOutRows.filter(t=>getCashOutType(t)==='qris');
   const cashTabunganRows=cashOutRows.filter(t=>getCashOutType(t)==='tabungan');
-  const cashRestockRows=cashOutRows.filter(t=>getCashOutType(t)==='restock');
-  const cashLainnyaRows=cashOutRows.filter(t=>!['qris','tabungan','restock'].includes(getCashOutType(t)));
+  const cashLainnyaRows=cashOutRows.filter(t=>!['qris','tabungan'].includes(getCashOutType(t)));
   const debtRows=rows.filter(isDebtTx);
   const debtBorrowRows=debtRows.filter(isDebtIn);
   const debtPayRows=debtRows.filter(isDebtPay);
@@ -6603,14 +6328,13 @@ async function downloadMonthlyFinanceReport(){
   const otherExpense=sumAmount(otherExpenseRows);
   const cashQris=sumAmount(cashQrisRows);
   const cashTabungan=sumAmount(cashTabunganRows);
-  const cashRestock=sumAmount(cashRestockRows);
   const cashLainnya=sumAmount(cashLainnyaRows);
-  const totalCashOut=cashQris+cashTabungan+cashRestock+cashLainnya;
+  const totalCashOut=cashQris+cashTabungan+cashLainnya;
   const debtBorrow=sumAmount(debtBorrowRows);
   const debtPay=sumAmount(debtPayRows);
   const debtActive=getDebtSummary().active;
-  const saldoBersih=totalIncome+piutangPayTotal+goldSellTotal-totalExpense-cashRestock;
-  const cashSetelahPindah=saldoBersih-(cashQris+cashTabungan+cashLainnya);
+  const saldoBersih=totalIncome+piutangPayTotal+goldSellTotal-totalExpense;
+  const cashSetelahPindah=saldoBersih-totalCashOut;
   const laba20=totalIncome*.2;
   const labaBersih20=laba20-totalExpense;
   const zakatEstimasi=laba20*.025;
@@ -6636,14 +6360,7 @@ async function downloadMonthlyFinanceReport(){
     ['Pengeluaran Bulanan',totalExpense,'Tidak termasuk Cash Out QRIS/Tabungan'],
     ['Operasional Toko',opsExpense,'Termasuk di Pengeluaran Bulanan'],
     ['Pengeluaran Lainnya',otherExpense,'Pengeluaran manual selain operasional'],
-    ['Saldo Bersih Bulanan',saldoBersih,'Pendapatan - Pengeluaran - Restock'],
-    ['Belanja Restock',cashRestock,'Bukan pengeluaran; mengurangi Saldo Bersih, menambah Modal di Stok'],
-    ['Modal Belum Balik',getModalBelumBalik(),'Saldo Bersih minus karena restock melebihi saldo; penjualan berikutnya otomatis menaikkannya'],
-    ['Saldo Awal Snapshot',getRestockSnapshot().saldo,'Dompet sebelum data periode ini'],
-    ['Modal Stok Awal Snapshot',getRestockSnapshot().stok,'Nilai modal stok awal / baseline'],
-    ['Mode Modal Stok',getRestockSnapshot().stokMode==='baseline'?'Baseline mulai dari nol':'Seed Stok Awal','Baseline: stok lama tidak dihitung'],
-    ['Tanggal Baseline Modal Stok',getRestockSnapshot().baselineDate||'-','Hanya restock & omzet setelah tanggal ini yang dihitung'],
-    ['Modal di Stok Estimasi',getModalStokData(transactions,true).stok,getRestockSnapshot().stokMode==='baseline'?'Baseline + restock setelah baseline - 80% omzet setelah baseline':'Stok awal + restock - 80% omzet'],
+    ['Saldo Bersih Bulanan',saldoBersih,'Pendapatan - Pengeluaran'],
     ['Laba 20% dari Pendapatan',laba20,'20% × Pendapatan Bulanan'],
     ['Laba Bersih 20% Setelah Pengeluaran',labaBersih20,'Laba 20% - Pengeluaran Bulanan'],
     ['Zakat Estimasi',zakatEstimasi,'2.5% × Laba 20%'],
@@ -6653,10 +6370,9 @@ async function downloadMonthlyFinanceReport(){
     ['Keterangan','Nominal (Rp)','Catatan'],
     ['Cash Out QRIS',cashQris,'Tidak dihitung sebagai pengeluaran bisnis'],
     ['Cash Out Tabungan',cashTabungan,'Tidak dihitung sebagai pengeluaran bisnis'],
-    ['Belanja Restock',cashRestock,'Bukan pengeluaran; sudah mengurangi Saldo Bersih, bukan laci'],
     ['Cash Out Lainnya',cashLainnya,'Tidak dihitung sebagai pengeluaran bisnis'],
-    ['Total Cash Out',totalCashOut,'QRIS + Tabungan + Restock + Lainnya'],
-    ['Cash Setelah Pindah QRIS/Tabungan',cashSetelahPindah,'Saldo Bersih - Cash Out selain Restock (restock tidak dikurang dua kali)'],
+    ['Total Cash Out',totalCashOut,'QRIS + Tabungan + Lainnya'],
+    ['Cash Setelah Pindah QRIS/Tabungan',cashSetelahPindah,'Saldo Bersih - Total Cash Out'],
     [],
     ['RINGKASAN HUTANG / MUTASI CASH'],
     ['Keterangan','Nominal (Rp)','Catatan'],
@@ -6678,11 +6394,11 @@ async function downloadMonthlyFinanceReport(){
   XLSX.utils.book_append_sheet(wb,wsSummary,'Ringkasan');
 
   const dailyRows=buildMonthlyDailyRows(rows);
-  const dailyHeader=[['Tanggal','SERVER LOCK (Rp)','Server Pusat Live (Rp)','Manual (Rp)','Total Pendapatan (Rp)','Ops Toko (Rp)','Pengeluaran Lainnya (Rp)','Total Pengeluaran (Rp)','QRIS (Rp)','Tabungan (Rp)','Restock (Rp)','Cash Out Lainnya (Rp)','Total Cash Out (Rp)','Saldo Bersih (Rp)','Cash Setelah Pindah (Rp)','Laba 20% (Rp)','Laba Bersih 20% (Rp)','Jumlah Data']];
+  const dailyHeader=[['Tanggal','SERVER LOCK (Rp)','Server Pusat Live (Rp)','Manual (Rp)','Total Pendapatan (Rp)','Ops Toko (Rp)','Pengeluaran Lainnya (Rp)','Total Pengeluaran (Rp)','QRIS (Rp)','Tabungan (Rp)','Cash Out Lainnya (Rp)','Total Cash Out (Rp)','Saldo Bersih (Rp)','Cash Setelah Pindah (Rp)','Laba 20% (Rp)','Laba Bersih 20% (Rp)','Jumlah Data']];
   const dailyTotals=['TOTAL'];
-  for(let c=1;c<18;c++)dailyTotals[c]=dailyRows.reduce((ss,r)=>ss+Number(r[c]||0),0);
+  for(let c=1;c<17;c++)dailyTotals[c]=dailyRows.reduce((ss,r)=>ss+Number(r[c]||0),0);
   const dailyData=[...dailyHeader,...dailyRows,[],dailyTotals];
-  const wsDaily=makeSheetFromAoa(dailyData,[13,18,18,16,21,16,23,22,14,16,16,22,19,18,23,17,22,12],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],'A1:R1');
+  const wsDaily=makeSheetFromAoa(dailyData,[13,18,18,16,21,16,23,22,14,16,22,19,18,23,17,22,12],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],'A1:Q1');
   XLSX.utils.book_append_sheet(wb,wsDaily,'Rekap Harian');
 
   const detailData=[
@@ -6747,7 +6463,6 @@ async function downloadMonthlyFinanceReport(){
     [],
     ['','','','TOTAL QRIS','',cashQris,''],
     ['','','','TOTAL TABUNGAN','',cashTabungan,''],
-    ['','','','TOTAL RESTOCK','',cashRestock,'Bukan pengeluaran, bukan laci'],
     ['','','','TOTAL LAINNYA','',cashLainnya,''],
     ['','','','TOTAL CASH OUT','',totalCashOut,'']
   ];
@@ -6756,7 +6471,7 @@ async function downloadMonthlyFinanceReport(){
 
   const debtData=[
     ['No','Tanggal','Keterangan','Jenis','Nominal (Rp)','Catatan'],
-    ...(debtRows.length?debtRows.map((t,i)=>[i+1,t.date,getMonthlyReportDesc(t),isHutangModalTx(t)?(isDebtIn(t)?'Hutang Modal Restock':'Bayar Hutang Modal'):(isDebtIn(t)?'Pinjam Uang':'Bayar Pokok Hutang'),Math.round(Number(t.amount||0)),'Tidak dihitung pendapatan / pengeluaran / laba / zakat']):[['Belum ada hutang bulan ini','','','','','']]),
+    ...(debtRows.length?debtRows.map((t,i)=>[i+1,t.date,getMonthlyReportDesc(t),isDebtIn(t)?'Pinjam Uang':'Bayar Pokok Hutang',Math.round(Number(t.amount||0)),'Tidak dihitung pendapatan / pengeluaran / laba / zakat']):[['Belum ada hutang bulan ini','','','','','']]),
     [],
     ['','','TOTAL PINJAM','',debtBorrow,''],
     ['','','TOTAL BAYAR POKOK','',debtPay,''],
@@ -6869,22 +6584,6 @@ async function downloadMonthlyFinanceReport(){
     ];
     XLSX.utils.book_append_sheet(wb, makeSheetFromAoa(goldSheetData, [6, 14, 18, 20, 12, 18, 18, 38], [5, 6], null), 'Tabungan Emas');
   } catch(e) { console.warn('Gagal append sheet Dana Darurat/Emas:', e); }
-
-  try {
-    const snap=getRestockSnapshot();
-    const snapData=[
-      ['SNAPSHOT SALDO & STOK AWAL (aman saat Hapus Data Full)'],
-      ['Saldo Awal',snap.saldo],
-      ['Modal Stok Awal',snap.stok],
-      ['Mode Modal Stok',snap.stokMode==='baseline'?'Baseline mulai dari nol':'Seed Stok Awal'],
-      ['Tanggal Baseline Modal Stok',snap.baselineDate||'-'],
-      ['Tanggal Snapshot',snap.date||'-'],
-      ['Modal di Stok Estimasi Sekarang',getModalStokData(transactions,true).stok],
-      ['Modal Belum Balik (Saldo Bersih Minus)',getModalBelumBalik()],
-      ['Catatan','Restore file ini akan mengembalikan Saldo Awal, Modal Stok Awal, dan mode/tanggal baseline dari sheet ini.']
-    ];
-    XLSX.utils.book_append_sheet(wb,makeSheetFromAoa(snapData,[42,22],[1],null),'Saldo & Stok Awal');
-  } catch(e) { console.warn('Gagal append sheet snapshot:', e); }
 
   const safePeriod = (currentFilter === 'range' ? (startDate + '_sd_' + endDate) : (currentFilter === 'all' ? 'SEMUA_DATA' : targetMonth)).replace(/[^0-9A-Za-z_-]/g, '_');
   const filename=`kas_pribadi_laporan_${safePeriod}.xlsx`;
