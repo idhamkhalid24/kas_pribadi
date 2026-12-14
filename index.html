@@ -381,7 +381,7 @@
 
       <div id="cashOutRestockBox" style="background:#f5f3ff;border:1px solid #ddd6fe;border-radius:var(--r-lg);padding:10px 12px;margin-bottom:10px">
         <div class="field" style="margin-bottom:8px"><label class="small" style="font-weight:800;color:#5b21b6">Tanggal restock</label><input type="date" id="cashOutDate"></div>
-        <div id="cashOutRestockSplit" class="small" style="font-weight:700;color:#5b21b6;line-height:1.6">Isi total belanja restock. Otomatis dipecah: dari Saldo Bersih + Hutang Modal bila kurang.</div>
+        <div id="cashOutRestockSplit" class="small" style="font-weight:700;color:#5b21b6;line-height:1.6">Isi total belanja restock. Seluruhnya mengurangi Saldo Bersih dan boleh membuatnya minus; penjualan berikutnya otomatis menaikkannya lagi.</div>
       </div>
       <div class="field"><input type="text" id="cashOutDesc" placeholder="Keterangan (opsional)"></div>
       <div class="field amount-wrap">
@@ -1450,7 +1450,7 @@
         <div class="report-kpi"><span>Laba 20%</span><b id="reportProfit20" class="num blue">Rp 0</b></div>
         <div class="report-kpi"><span>Sisa Operasional</span><b id="reportOpsRemain" class="num green">Rp 0</b></div>
         <div class="report-kpi"><span>Restock (bukan pengeluaran)</span><b id="reportRestock" class="num" style="color:#7c3aed">Rp 0</b></div>
-        <div class="report-kpi"><span>Hutang Modal Aktif</span><b id="reportHutangModal" class="num" style="color:#92400e">Rp 0</b></div>
+        <div class="report-kpi"><span>Modal Belum Balik</span><b id="reportModalBelumBalik" class="num" style="color:#92400e">Rp 0</b></div>
       </div>
 
       <div class="card">
@@ -1567,6 +1567,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=restock-qris-20261214-2053"></script>
+<script src="assets/js/app.js?v=restock-minus-20261214-2104"></script>
 </body>
 </html>
