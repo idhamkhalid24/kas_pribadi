@@ -5078,14 +5078,15 @@ async function addOpsExpense(){
 
 
 // =====================================================
-// CASH OUT — modal khusus RESTOCK.
-// QRIS/Tabungan/Bonus hanya masuk otomatis dari aplikasi staff/admin;
-// input manual dari modal ini selalu restock agar tidak salah tipe.
+// CASH OUT — satu modal, dua mode dari entry point-nya:
+// + QRIS di card Cash Fisik = input QRIS manual; + Catat Restock di card
+// Modal di Stok = restock. Tidak ada tombol pilih tipe di dalam modal,
+// dan Tabungan manual tidak disediakan (hanya otomatis dari staff).
 // Type tetap 'expense' tapi DIKECUALIKAN dari semua
 // perhitungan laba, zakat, sisa operasional.
 // =====================================================
 const CASHOUT_PREFIX='[CASHOUT:';
-let currentCashOutType='restock';
+let currentCashOutType='qris';
 
 function isCashOut(t){return t&&t.type==='expense'&&String(t.description||'').startsWith(CASHOUT_PREFIX)}
 function getCashOutType(t){
@@ -5095,12 +5096,24 @@ function getCashOutType(t){
 function cleanCashOutDesc(desc){return String(desc||'').replace(/^\[CASHOUT:\w+\]\s*/,'').replace(/^\[AUTO-QRIS:[^\]]+\]\s*/,'').replace(/\s*\[RESTOCK-ID:[^\]]+\]\s*/g,' ').trim()}
 
 function setCashOutType(type){
-  // Modal khusus restock: tipe apa pun yang diminta entry point lama tetap restock.
-  currentCashOutType='restock';
+  // Mode ditentukan entry point: 'qris' dari card Cash Fisik, 'restock' dari card Modal di Stok.
+  currentCashOutType=(type==='restock')?'restock':'qris';
+  const isRestock=currentCashOutType==='restock';
+  const title=$('cashOutModalTitle');
+  if(title)title.innerText=isRestock?'Catat Restock':'Catat QRIS';
+  const sub=$('cashOutModalSubtitle');
+  if(sub){
+    sub.innerText=isRestock
+      ?'Khusus restock. Mengurangi Saldo Bersih, bukan laci hari ini, dan tidak dihitung pengeluaran bisnis.'
+      :'QRIS mengurangi Cash Fisik laci hari ini karena uangnya masuk bank, dan tidak dihitung pengeluaran bisnis.';
+    sub.style.color=isRestock?'#7c3aed':'var(--blue)';
+  }
   const box=$('cashOutRestockBox');
-  if(box)box.classList.remove('hidden');
-  if($('cashOutDate')&&!$('cashOutDate').value)$('cashOutDate').value=getLocalDateString();
-  updateRestockSplitPreview();
+  if(box)box.classList.toggle('hidden',!isRestock);
+  if(isRestock){
+    if($('cashOutDate')&&!$('cashOutDate').value)$('cashOutDate').value=getLocalDateString();
+    updateRestockSplitPreview();
+  }
 }
 function updateRestockSplitPreview(){
   const el=$('cashOutRestockSplit');if(!el)return;
@@ -5114,10 +5127,10 @@ function updateRestockSplitPreview(){
   el.innerText=`Total restock ${formatRupiah(sp.total)} = dari Saldo Bersih ${formatRupiah(sp.fromSaldo)} + Hutang Modal ${formatRupiah(sp.hutangModal)}. Saldo Bersih jadi ${formatRupiah(saldo-sp.fromSaldo)}, Modal di Stok naik ${formatRupiah(sp.total)}. Laci hari ini tidak berubah, bukan pengeluaran.`;
 }
 function handleCashOutPreview(input){$('cashOutAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):'';if(currentCashOutType==='restock')updateRestockSplitPreview()}
-function openCashOutModal(){
+function openCashOutModal(mode){
   $('cashOutDesc').value='';$('cashOutAmount').value='';$('cashOutAmountPreview').innerText='';
   if($('cashOutDate'))$('cashOutDate').value=getLocalDateString();
-  setCashOutType('restock');
+  setCashOutType(mode==='restock'?'restock':'qris');
   renderCashOutTodayList();
   renderCashFisik();
   $('cashOutModal').classList.remove('hidden');
@@ -5181,12 +5194,12 @@ function deleteCashOutWithPin(id){
         renderCashFisik();
         showToast(isRestock?'Restock dihapus':'Cash out dihapus');
       }catch(e){showToast('Gagal hapus: '+e.message)}
-      setTimeout(()=>{openCashOutModal();},200);
+      setTimeout(()=>{openCashOutModal(currentCashOutType);},200);
     });
   },200);
 }
 async function addCashOut(){
-  const type='restock';
+  const type=(currentCashOutType==='restock')?'restock':'qris';
   let desc=$('cashOutDesc').value.trim();
   const amount=getActualAmount($('cashOutAmount').value);
   if(!amount||amount<=0){showToast('Nominal tidak valid');return}
@@ -5223,6 +5236,16 @@ async function addCashOut(){
     showToast(sp.hutangModal>0?`Restock tersimpan. Hutang Modal ${formatRupiah(sp.hutangModal)} wajib dibayar dari penjualan.`:'Restock tersimpan dari Saldo Bersih',5000);
     return;
   }
+  const fullDesc=`${CASHOUT_PREFIX}qris] ${desc}`;
+  try{
+    await saveTransaction({id:Date.now(),date:today,description:fullDesc,amount,type:'expense'});
+    await loadTransactions();
+    render();
+    renderCashOutTodayList();
+    renderCashFisik();
+    $('cashOutDesc').value='';$('cashOutAmount').value='';$('cashOutAmountPreview').innerText='';
+    showToast('QRIS tersimpan');
+  }catch(e){showToast('Gagal simpan: '+e.message)}
 }
 
 function getTodayCashOutTotals(){

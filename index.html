@@ -360,8 +360,8 @@
     <div class="box" style="max-width:420px;width:100%">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px">
         <div>
-          <h3>Catat Restock</h3>
-          <small class="small" style="color:#7c3aed;font-weight:700;display:block;margin-top:2px">Khusus restock. Mengurangi Saldo Bersih, bukan laci hari ini, dan tidak dihitung pengeluaran bisnis.</small>
+          <h3 id="cashOutModalTitle">Catat QRIS</h3>
+          <small id="cashOutModalSubtitle" class="small" style="color:var(--blue);font-weight:700;display:block;margin-top:2px">QRIS mengurangi Cash Fisik laci hari ini karena uangnya masuk bank, dan tidak dihitung pengeluaran bisnis.</small>
         </div>
         <button class="x" style="font-size:26.4px" onclick="closeCashOutModal()">×</button>
       </div>
@@ -927,10 +927,10 @@
           <div>
             <div class="cash-fisik-title">Cash Fisik Hari Ini</div>
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px;" onclick="event.stopPropagation()">
-              <div id="cashFisikTotal" class="cash-fisik-amount num" style="margin:0;" onclick="event.stopPropagation();openCashOutModal()">Rp 0</div>
+              <div id="cashFisikTotal" class="cash-fisik-amount num" style="margin:0;" onclick="event.stopPropagation();openCashOutModal('qris')">Rp 0</div>
               <div class="cash-fisik-btns" style="display: flex; gap: 6px;">
                 <button onclick="openOpsModal()" class="cash-fisik-btn-small" style="background:var(--orange-light);color:var(--orange);border-color:#ffd7a0">+ Ops</button>
-                <button onclick="openCashOutModal()" class="cash-fisik-btn-small" style="background:#f5f3ff;color:#7c3aed;border-color:#ddd6fe">+ Restock</button>
+                <button onclick="openCashOutModal('qris')" class="cash-fisik-btn-small" style="background:var(--blue-light);color:var(--blue);border-color:#bfdbfe">+ QRIS</button>
                 <button onclick="openCashDrawerAuditModal()" class="cash-fisik-btn-small" style="background:#eef2ff;color:#4338ca;border-color:#c7d2fe">Cek Cash</button>
               </div>
             </div>
@@ -952,19 +952,19 @@
           </div>
           <div class="breakdown-row">
             <span class="breakdown-label">QRIS</span>
-            <b id="cashOutQrisTotal" class="breakdown-val num" style="color:var(--blue)" onclick="openCashOutModal()">Rp 0</b>
+            <b id="cashOutQrisTotal" class="breakdown-val num" style="color:var(--blue)" onclick="openCashOutModal('qris')">Rp 0</b>
           </div>
           <div class="breakdown-row">
             <span class="breakdown-label">Tabungan</span>
-            <b id="cashOutTabunganTotal" class="breakdown-val num" style="color:#854d0e" onclick="openCashOutModal()">Rp 0</b>
+            <b id="cashOutTabunganTotal" class="breakdown-val num" style="color:#854d0e" onclick="openCashOutModal('qris')">Rp 0</b>
           </div>
           <div class="breakdown-row">
             <span class="breakdown-label">Withdraw Bonus</span>
-            <b id="cashOutBonusTotal" class="breakdown-val num" style="color:#059669" onclick="openCashOutModal()">Rp 0</b>
+            <b id="cashOutBonusTotal" class="breakdown-val num" style="color:#059669" onclick="openCashOutModal('qris')">Rp 0</b>
           </div>
           <div class="breakdown-row">
             <span class="breakdown-label">Restock Hari Ini (bukan laci)</span>
-            <b id="cashOutRestockTotal" class="breakdown-val num" style="color:#7c3aed" onclick="openCashOutModal()">Rp 0</b>
+            <b id="cashOutRestockTotal" class="breakdown-val num" style="color:#7c3aed" onclick="openCashOutModal('restock')">Rp 0</b>
           </div>
           <div class="breakdown-row">
             <span class="breakdown-label">Selisih Cash Fisik</span>
@@ -984,7 +984,7 @@
         </div>
         <div id="modalStokInfo" class="small" style="color:#5b21b6;font-weight:700;margin-top:4px;line-height:1.5">Stok awal + restock − 80% omzet. Belum termasuk stok lama sebelum seed diatur.</div>
         <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-          <button class="btn secondary" style="width:auto;padding:6px 12px" onclick="openCashOutModal();setCashOutType('restock')">+ Catat Restock</button>
+          <button class="btn secondary" style="width:auto;padding:6px 12px" onclick="openCashOutModal('restock')">+ Catat Restock</button>
           <button class="btn secondary" style="width:auto;padding:6px 12px" onclick="openRestockSnapshotModal()">Atur Saldo &amp; Stok Awal</button>
           <button class="btn secondary" style="width:auto;padding:6px 12px;border-color:#ddd6fe;color:#7c3aed" onclick="startModalStokFromZero()">Mulai dari Nol Sekarang</button>
         </div>
@@ -1567,6 +1567,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=pin-login-20261214"></script>
+<script src="assets/js/app.js?v=restock-qris-20261214-2053"></script>
 </body>
 </html>
