@@ -419,7 +419,9 @@
       </div>
       <div class="field"><label class="small" style="font-weight:800">Saldo Awal (dompet sebelum data bulan ini)</label><input type="number" id="snapshotSaldoAwal" placeholder="Contoh: 2000000"></div>
       <div class="field"><label class="small" style="font-weight:800">Modal Stok Awal (nilai modal barang di rak)</label><input type="number" id="snapshotStokAwal" placeholder="Contoh: 5000000"></div>
-      <div class="small" style="font-weight:700;color:var(--ink2);line-height:1.6;margin-bottom:12px">Saldo Bersih = Saldo Awal + pemasukan − pengeluaran − restock + hutang aktif. Modal di Stok = Stok Awal + restock − 80% omzet. Saat Hapus Data Full, snapshot ini otomatis diperbarui dari saldo &amp; stok akhir bulan.</div>
+      <div id="snapshotModeInfo" class="small" style="font-weight:800;color:#7c3aed;line-height:1.6;margin-bottom:8px"></div>
+      <div class="small" style="font-weight:700;color:var(--ink2);line-height:1.6;margin-bottom:12px">Saldo Bersih = Saldo Awal + pemasukan − pengeluaran − restock + hutang aktif. Modal di Stok = Stok Awal + restock − 80% omzet. Saat Hapus Data Full, snapshot ini otomatis diperbarui dari saldo &amp; stok akhir bulan. Mengisi Stok Awal manual mengganti mode mulai dari nol.</div>
+      <button class="btn secondary" style="width:100%;margin-bottom:10px;border-color:#ddd6fe;color:#7c3aed" onclick="startModalStokFromZero()">Mulai dari Nol Sekarang</button>
       <div class="row">
         <button class="btn secondary" onclick="closeRestockSnapshotModal()">Batal</button>
         <button class="btn" style="background:#7c3aed" onclick="saveRestockSnapshotManual()">💾 Simpan</button>
@@ -989,6 +991,7 @@
         <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
           <button class="btn secondary" style="width:auto;padding:6px 12px" onclick="openCashOutModal();setCashOutType('restock')">+ Catat Restock</button>
           <button class="btn secondary" style="width:auto;padding:6px 12px" onclick="openRestockSnapshotModal()">Atur Saldo &amp; Stok Awal</button>
+          <button class="btn secondary" style="width:auto;padding:6px 12px;border-color:#ddd6fe;color:#7c3aed" onclick="startModalStokFromZero()">Mulai dari Nol Sekarang</button>
         </div>
       </div>
 
