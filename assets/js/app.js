@@ -1518,18 +1518,36 @@ function validateAndCancelInvalidZakat(){
   // Riwayat lama yang sempat auto-batal dipulihkan lewat normalizeZakatRecord().
   return false;
 }
+function parseRupiahDigitsInput(raw){
+  const str=String(raw??'').trim();
+  if(!str||str.includes('-'))return 0;
+  const digits=str.replace(/[^0-9]/g,'');
+  return digits?roundRp(Number(digits)):0;
+}
 async function markZakatPaid(){
   const due=getCurrentZakatDue();
   if(due<=0){showToast('Zakat sudah lunas');return}
   const unpaid=getUnpaidProfit();
   const ds=getWibDateTimeString();
   const cutoff=getZakatCutoffDate();
-  if(confirm(`Bayar Zakat Mal:
+  const rawInput=prompt(
+    `Bayar Zakat Mal (bisa cicil)\nData final sampai ${cutoff} (H-1)\nKewajiban saat ini: ${formatRupiah(due)}\n(2.5% × ${formatRupiah(unpaid)})\n\nMasukkan nominal yang dibayar hari ini (Rupiah penuh):`,
+    String(due)
+  );
+  if(rawInput===null)return;
+  const payAmount=parseRupiahDigitsInput(rawInput);
+  if(payAmount<=0){showToast('Nominal bayar zakat tidak valid');return}
+  if(payAmount>due){showToast(`Maksimal bayar lewat kartu Zakat Mal: ${formatRupiah(due)}`,4500);return}
+  const isFull=payAmount>=due;
+  const coveredProfit=isFull?unpaid:Math.min(unpaid,roundRp(payAmount/0.025));
+  const sisa=Math.max(0,roundRp(due-payAmount));
+  const modeLabel=isFull?'Bayar Lunas':'Cicil';
+  if(confirm(`${modeLabel} Zakat Mal:
 Data final sampai ${cutoff} (H-1)
-2.5% × ${formatRupiah(unpaid)} (laba belum dizakatkan)
-= ${formatRupiah(due)}
+Dibayar sekarang: ${formatRupiah(payAmount)}
+Sisa kewajiban Zakat Mal: ${formatRupiah(sisa)}
 
-Nominal ini akan otomatis masuk Pengeluaran kategori Zakat, jadi Saldo Bersih ikut berkurang.
+Nominal ini akan otomatis masuk Pengeluaran kategori Zakat, jadi Saldo Bersih & sisa Zakat Mal ikut berkurang tanpa double.
 Transaksi hari ini tidak ikut. Lanjutkan?`)){
     const baseId=Date.now();
     const txId=baseId;
@@ -1539,8 +1557,8 @@ Transaksi hari ini tidak ikut. Lanjutkan?`)){
       const txPayload={
         id:txId,
         date:getLocalDateString(),
-        description:`Zakat Mal [ZAKAT:${cutoff}]`,
-        amount:due,
+        description:isFull?`Zakat Mal [ZAKAT:${cutoff}]`:`Cicil Zakat Mal [ZAKAT:${cutoff}]`,
+        amount:payAmount,
         type:'expense',
         category_id:cat&&cat.id?Number(cat.id):null,
         category_name:ZAKAT_CATEGORY_NAME
@@ -1550,15 +1568,19 @@ Transaksi hari ini tidak ikut. Lanjutkan?`)){
       await appendZakatHistoryRecord({
         id:baseId+1,
         date:ds,
-        profitAtPayment:unpaid,
-        zakatPaid:due,
+        profitAtPayment:coveredProfit,
+        zakatPaid:payAmount,
         cancelled:false,
-        note:`Zakat 2.5% dari laba ${formatRupiah(unpaid)} sampai ${cutoff} · otomatis masuk pengeluaran Zakat · tx:${txId}`
+        note:`${isFull?'Zakat 2.5%':'Cicil Zakat 2.5%'} dari laba ${formatRupiah(coveredProfit)} sampai ${cutoff} · otomatis masuk pengeluaran Zakat · tx:${txId}`
       });
       await loadTransactions();
       renderCategorySelects();
       render();
-      showToast('Zakat dibayar. Saldo Bersih otomatis berkurang '+formatRupiah(due));
+      showToast(isFull
+        ?`Zakat lunas ${formatRupiah(payAmount)}. Saldo Bersih otomatis berkurang.`
+        :`Cicil Zakat ${formatRupiah(payAmount)} tersimpan. Sisa Zakat Mal: ${formatRupiah(sisa)}`,
+        4500
+      );
     }catch(e){
       if(txSaved){
         try{await deleteTransactionFromDB(txId);await loadTransactions();render();}catch(rollbackErr){console.warn('Rollback transaksi zakat gagal:',rollbackErr)}
@@ -1860,7 +1882,18 @@ async function markEmergencyFundSaved(){
   const due=getCurrentEmergencyFundDue(monthKey);
   if(due<=0){showToast(`Dana Darurat bulan ${monthKey} sudah aman / belum ada Cash Fisik final`);return;}
   const unpaidIncome=getUnpaidEmergencyIncome(monthKey);
-  if(!confirm(`Nabung Dana Darurat:\nBulan: ${monthKey}\nData Cash Fisik sampai ${cutoff} (H-1)\n5% × ${formatRupiah(unpaidIncome)}\n= ${formatRupiah(due)}\n\nSaldo masuk ke Buku Dana Darurat (aman saat Hapus Data Full) dan tercatat sebagai pengeluaran dari Kas Utama. Lanjutkan?`))return;
+  const rawInput=prompt(
+    `Nabung Dana Darurat (bisa cicil)\nBulan: ${monthKey} · Cash Fisik s.d ${cutoff} (H-1)\nKewajiban 5% saat ini: ${formatRupiah(due)}\n(5% × ${formatRupiah(unpaidIncome)})\n\nMasukkan nominal yang disisihkan hari ini (Rupiah penuh):`,
+    String(due)
+  );
+  if(rawInput===null)return;
+  const saveAmount=parseRupiahDigitsInput(rawInput);
+  if(saveAmount<=0){showToast('Nominal nabung Dana Darurat tidak valid');return;}
+  if(saveAmount>due){showToast(`Maksimal lewat tombol Nabung: ${formatRupiah(due)}. Untuk tambahan ekstra gunakan Riwayat / Pakai → Tambah.`,5500);return;}
+  const isFull=saveAmount>=due;
+  const sisa=Math.max(0,roundRp(due-saveAmount));
+  const modeLabel=isFull?'Nabung Lunas':'Cicil Nabung';
+  if(!confirm(`${modeLabel} Dana Darurat:\nBulan: ${monthKey}\nDisisihkan sekarang: ${formatRupiah(saveAmount)}\nSisa target bulan ini: ${formatRupiah(sisa)}\n\nSaldo masuk ke Buku Dana Darurat (aman saat Hapus Data Full) dan tercatat sebagai pengeluaran dari Kas Utama tanpa double. Lanjutkan?`))return;
   const baseId=Date.now()+77;
   const emId=baseId;
   const txId=baseId+1;
@@ -1868,12 +1901,12 @@ async function markEmergencyFundSaved(){
   let emInserted=false;
   try{
     const cat=await getEmergencyExpenseCategory();
-    const note=`Nabung Dana Darurat 5% sampai ${cutoff}`;
+    const note=isFull?`Nabung Dana Darurat 5% sampai ${cutoff}`:`Cicil Dana Darurat 5% sampai ${cutoff}`;
     await insertEmergencyFundEntry({
       id:emId,
       date:today,
       kind:'in',
-      amount:due,
+      amount:saveAmount,
       month_key:monthKey,
       cutoff_date:cutoff,
       is_auto_target:true,
@@ -1883,11 +1916,15 @@ async function markEmergencyFundSaved(){
       linked_gold_id:null
     });
     emInserted=true;
-    const tx={id:txId,date:today,description:`${EMERGENCY_PREFIX}${monthKey}|REF:${emId}] Tabungan Dana Darurat sampai ${cutoff}`,amount:due,type:'expense',category_id:cat?Number(cat.id):null,category_name:EMERGENCY_CATEGORY_NAME};
+    const tx={id:txId,date:today,description:`${EMERGENCY_PREFIX}${monthKey}|REF:${emId}] ${isFull?'Tabungan':'Cicil Tabungan'} Dana Darurat sampai ${cutoff}`,amount:saveAmount,type:'expense',category_id:cat?Number(cat.id):null,category_name:EMERGENCY_CATEGORY_NAME};
     await saveTransaction(tx);
     await Promise.all([loadTransactions(),loadEmergencyFundHistory()]);
     render();renderCashFisik();
-    showToast(`Dana Darurat +${formatRupiah(due)} tersimpan (Buku Dana Darurat + Riwayat)`);
+    showToast(isFull
+      ?`Dana Darurat +${formatRupiah(saveAmount)} tersimpan (target bulan ${monthKey} lunas)`
+      :`Cicil Dana Darurat +${formatRupiah(saveAmount)} tersimpan. Sisa target bulan ini: ${formatRupiah(sisa)}`,
+      4500
+    );
   }catch(e){
     if(emInserted){try{await deleteEmergencyFundEntryById(emId);}catch(_){}}
     showToast('Gagal simpan Dana Darurat: '+(e.message||e),6000);
@@ -3207,6 +3244,17 @@ async function addTransaction(){
       categoryPayload={category_id:Number(cat.id),category_name:cat.name};
     }
     if(!dateVal||amount<=0){showToast('Nominal tidak valid');return}
+    if(type==='expense'&&fundingSource==='main'){
+      const catNameLower=String(categoryPayload.category_name||'').trim().toLowerCase();
+      if(catNameLower===ZAKAT_CATEGORY_NAME.toLowerCase()){
+        showToast('Agar tidak double, gunakan tombol "Bayar" di kartu Zakat Mal (bisa cicil nominal bebas).',6000);
+        return;
+      }
+      if(catNameLower===EMERGENCY_CATEGORY_NAME.toLowerCase()){
+        showToast('Agar tidak double, gunakan tombol "Nabung" di kartu Dana Darurat (bisa cicil) atau "Riwayat / Pakai" untuk tambahan.',6500);
+        return;
+      }
+    }
     if(fundingSource==='emergency_fund'){
       if(!emergencyFundTableReady){await loadEmergencyFundHistory().catch(()=>{});}
       if(!emergencyFundTableReady){showToast('Tabel emergency_fund_entries belum ada di Supabase. Jalankan file SQL dulu.',6000);return;}
