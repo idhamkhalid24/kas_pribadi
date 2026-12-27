@@ -512,7 +512,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
         <div>
           <h3>Pengeluaran Operasional</h3>
-          <small class="small" style="display:block;margin-top:2px">Input di Kas Pribadi masuk Operasional Toko (TIDAK potong uang laci). Potong laci hanya dari aplikasi Staff.</small>
+          <small class="small" style="display:block;margin-top:2px">Potong Cash Fisik Hari Ini &amp; Setoran Kasir · Masuk Operasional Toko</small>
         </div>
         <button class="x" onclick="closeOpsModal()">×</button>
       </div>
@@ -525,11 +525,8 @@
         <button class="btn secondary" onclick="closeOpsModal()">Batal</button>
         <button class="btn" style="background:var(--orange)" onclick="addOpsExpense()">Simpan</button>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-        <div>
-          <b style="font-size:14.3px;font-weight:800">Operasional Hari Ini</b>
-          <div id="opsTodaySubNote" class="small" style="font-size:11px;color:var(--muted)">Potong Cash Fisik hanya dari Staff</div>
-        </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <b style="font-size:14.3px;font-weight:800">Operasional Hari Ini</b>
         <span id="opsTodayTotal" class="num" style="font-size:14.3px;color:var(--orange);font-weight:500">Rp 0</span>
       </div>
       <div id="opsTodayList" class="list" style="max-height:35vh;overflow-y:auto"></div>
@@ -1577,6 +1574,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=laci-move-cat-20261226_02"></script>
+<script src="assets/js/app.js?v=laci-move-cat-20261226_03"></script>
 </body>
 </html>
