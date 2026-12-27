@@ -103,6 +103,7 @@ async function refreshKasApp(){
     try{await refreshGoldPrice(false);}catch(e){console.warn('Refresh harga emas gagal:',e)}
     try{await refreshStockWatchlist(false);}catch(e){console.warn('Refresh saham IDX gagal:',e)}
     if(firebaseDb){
+      await loadServerPusatDigitalTxs();
       await refreshFirebaseRowsOnce(getLocalDateString(),'today');
       if(currentPage==='firebase')await refreshFirebaseRowsOnce(firebaseUploadDate||getLocalDateString(),'selected');
     }
@@ -1664,7 +1665,7 @@ function getTotalProfit(){
   (transactions||[]).forEach(t=>{
     if(t&&t.type==='income'&&!isPiutangPaymentTx(t)&&!isGoldSellTx(t)&&isOnOrBeforeZakatCutoff(t.date))totalIncome+=Number(t.amount||0);
   });
-  return roundRp(totalIncome*.2);
+  return computeEstimatedGrossProfit(totalIncome,d=>isOnOrBeforeZakatCutoff(d)).totalProfit;
 }
 function getZakatCoveredProfit(r={}){const profit=roundRp(r.profitAtPayment??r.profit_at_payment??0),paid=roundRp(r.zakatPaid??r.zakat_paid??0),fromPaid=paid?roundRp(paid/0.025):0;return Math.max(profit,fromPaid)}
 function getPaidProfitFromZakatRow(r){return (!r||r.cancelled)?0:getZakatCoveredProfit(r)}
@@ -2974,6 +2975,94 @@ async function fetchFirebaseRowsByRange(start,end){
 }
 function sumFirebaseRows(rows){return normalizeFirebaseRows(rows||[]).reduce((a,b)=>a+Number(b.amount||0),0)}
 
+const DIGITAL_TXS_CACHE_KEY='rocky_kas_digital_txs_cache_v1';
+let serverPusatDigitalTxs=[];
+function restoreDigitalTxsCache(){
+  try{
+    const cached=JSON.parse(localStorage.getItem(DIGITAL_TXS_CACHE_KEY)||'null');
+    if(Array.isArray(cached))serverPusatDigitalTxs=cached;
+  }catch(e){}
+}
+function normalizeDigitalServerTx(t={},ppobByRef=null){
+  const amt=Number(t.amount||0);
+  const key=String(t.ref_id||t.id||'');
+  const matched=(ppobByRef&&key)?(ppobByRef.get(key)||null):null;
+  const modal=Number(t.price_modal??matched?.price_modal??0);
+  const explicitProfit=Number(t.profit??matched?.profit??0);
+  const profit=explicitProfit!==0?explicitProfit:(modal>0&&amt>0?Math.max(0,amt-modal):0);
+  return {
+    id:key,
+    date:String(t.dateKey||getFirebaseRecordDateKey(t)||'').slice(0,10),
+    amount:amt,
+    modal,
+    profit
+  };
+}
+async function loadServerPusatDigitalTxs(){
+  if(!serverPusatClient)return serverPusatDigitalTxs;
+  try{
+    const [txRes,ppobRes]=await Promise.all([
+      serverPusatClient
+        .from('transactions')
+        .select('id,data')
+        .or('data->>isPpob.eq.true,data->>isZidstore.eq.true,data->>type.eq.ppob,data->>type.eq.zidstore,data->>provider.eq.zidstore,data->>category.eq.ppob,data->>source.eq.ppob_transaction,data->>source.eq.zidstore_transaction')
+        .limit(2000),
+      serverPusatClient
+        .from('ppob_transactions')
+        .select('id,ref_id,price_modal,profit,date_key,status,payment_status')
+        .limit(1000)
+    ]);
+    if(txRes.error)throw txRes.error;
+    const ppobByRef=new Map();
+    if(!ppobRes.error&&Array.isArray(ppobRes.data)){
+      ppobRes.data.forEach(p=>{
+        if(p?.ref_id)ppobByRef.set(String(p.ref_id),p);
+        if(p?.id)ppobByRef.set(String(p.id),p);
+      });
+    }
+    const normalized=normalizeFirebaseRows(
+      (txRes.data||[]).map(r=>({id:r.id,_docId:r.id,...((r&&r.data&&typeof r.data==='object')?r.data:{})}))
+    ).filter(isDigitalServerTx).map(t=>normalizeDigitalServerTx(t,ppobByRef)).filter(t=>t.date&&t.amount>0);
+    serverPusatDigitalTxs=normalized;
+    try{localStorage.setItem(DIGITAL_TXS_CACHE_KEY,JSON.stringify(normalized));}catch(e){}
+  }catch(e){
+    console.warn('Gagal muat rincian PPOB Server Pusat:',e?.message||e);
+  }
+  return serverPusatDigitalTxs;
+}
+function mergeTodayDigitalTxsForDate(date,rows=[]){
+  const d=String(date||'').slice(0,10);
+  if(!d)return;
+  const fromToday=normalizeFirebaseRows(rows).filter(t=>t.dateKey===d&&isDigitalServerTx(t)).map(t=>normalizeDigitalServerTx(t,null)).filter(t=>t.amount>0);
+  const existing=(serverPusatDigitalTxs||[]).filter(tx=>tx.date!==d);
+  serverPusatDigitalTxs=[...existing,...fromToday];
+  try{localStorage.setItem(DIGITAL_TXS_CACHE_KEY,JSON.stringify(serverPusatDigitalTxs));}catch(e){}
+}
+function computeEstimatedGrossProfit(totalIncome,datePred=null){
+  const total=Number(totalIncome||0);
+  if(total<=0)return {regularOmzet:0,digitalOmzet:0,digitalProfit:0,regularProfit20:0,totalProfit:0};
+  let digitalOmzet=0,digitalProfit=0;
+  (serverPusatDigitalTxs||[]).forEach(tx=>{
+    const d=String(tx.date||'').slice(0,10);
+    if(!d||(typeof datePred==='function'&&!datePred(d)))return;
+    digitalOmzet+=Number(tx.amount||0);
+    digitalProfit+=Number(tx.profit||0);
+  });
+  const safeDigitalOmzet=Math.min(total,digitalOmzet);
+  const ratio=digitalOmzet>0?(safeDigitalOmzet/digitalOmzet):0;
+  const scaledDigitalProfit=safeDigitalOmzet>0?Math.round(digitalProfit*ratio):0;
+  const regularOmzet=Math.max(0,total-safeDigitalOmzet);
+  const regularProfit20=Math.round(regularOmzet*.2);
+  const totalProfit=regularProfit20+(scaledDigitalProfit>0?scaledDigitalProfit:0);
+  return {
+    regularOmzet,
+    digitalOmzet:safeDigitalOmzet,
+    digitalProfit:scaledDigitalProfit>0?scaledDigitalProfit:0,
+    regularProfit20,
+    totalProfit
+  };
+}
+
 function serverUsernameKey(value){
   return String(value||'').trim().toLowerCase().replace(/\s+/g,'_').replace(/[^a-z0-9_.-]/g,'');
 }
@@ -3348,6 +3437,7 @@ async function refreshFirebaseRowsOnce(date,mode='selected'){
     if(mode==='today'){
       todayFirebaseIncomeRows=rows.filter(t=>t.dateKey===date);
       todayFirebaseIncomeTotal=sumFirebaseRows(todayFirebaseIncomeRows);
+      mergeTodayDigitalTxsForDate(date,todayFirebaseIncomeRows);
       if(isLastDayOfMonth(date) && todayFirebaseIncomeTotal>0) uploadFirebaseIncomeForDate(date, todayFirebaseIncomeTotal, true);
       renderTodayFirebaseIncomeHome();
       renderZakatSection();
@@ -4267,7 +4357,7 @@ function render(){
   const totalInWithFirebase=totalIn+(fbTodayVal>0&&!uploadedTodayCheck?fbTodayVal:0);
   const debtSummary=getDebtSummary(dashboardRows);
   const debtBalance=debtSummary.borrowed-debtSummary.paid;
-  const profit=totalInWithFirebase*.2;
+  const profit=computeEstimatedGrossProfit(totalInWithFirebase).totalProfit;
   const net=totalInWithFirebase+piutangIn+goldSellIn-totalOut+debtBalance;
   $('totalIncome').innerText=formatRupiah(totalInWithFirebase);
   $('totalExpense').innerText=formatRupiah(todayOut);   // hero: hari ini
@@ -6078,19 +6168,24 @@ function getProfitSummaryData(filter){
   const allTx=getDashboardTransactions();
   // Helper: expense bisnis = expense tapi BUKAN cashout & BUKAN sumber Dana Darurat
   const isRealExpense=t=>t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t);
+  let datePred=null;
   if(filter==='today'){
     incomeRows=allTx.filter(t=>t.type==='income'&&t.date===today);
     expenseRows=allTx.filter(t=>isRealExpense(t)&&t.date===today);
+    datePred=d=>d===today;
   } else if(filter==='month'){
     incomeRows=allTx.filter(t=>t.type==='income'&&String(t.date||'').startsWith(thisMonth));
     expenseRows=allTx.filter(t=>isRealExpense(t)&&String(t.date||'').startsWith(thisMonth));
+    datePred=d=>d.startsWith(thisMonth);
   } else if(filter==='year'){
     incomeRows=allTx.filter(t=>t.type==='income'&&String(t.date||'').startsWith(thisYear));
     expenseRows=allTx.filter(t=>isRealExpense(t)&&String(t.date||'').startsWith(thisYear));
+    datePred=d=>d.startsWith(thisYear);
   } else { // custom
     if(!s||!e)return null;
     incomeRows=allTx.filter(t=>t.type==='income'&&t.date>=s&&t.date<=e);
     expenseRows=allTx.filter(t=>isRealExpense(t)&&t.date>=s&&t.date<=e);
+    datePred=d=>d>=s&&d<=e;
   }
   // Tambahkan Server Pusat hari ini jika mencakup hari ini dan belum ada di Supabase
   const fbToday=Number(todayFirebaseIncomeTotal||0);
@@ -6107,25 +6202,27 @@ function getProfitSummaryData(filter){
   const totalIncome=realIncomeRows.reduce((sum,t)=>sum+Number(t.amount||0),0)+fbExtra;
   const manualIncome=realIncomeRows.filter(t=>!isFirebaseUploaded(t)&&!t.__firebasePreview&&!isCashDrawerAdjustmentTx(t)).reduce((sum,t)=>sum+Number(t.amount||0),0);
   const totalExpense=expenseRows.reduce((sum,t)=>sum+Number(t.amount||0),0) - piutangOffset;
-  const laba=Math.round(totalIncome*.2);
+  const profitBreakdown=computeEstimatedGrossProfit(totalIncome,datePred);
+  const laba=profitBreakdown.totalProfit;
   const sisaOperasional=Math.round(laba-totalExpense);
-  return {totalIncome,manualIncome,totalExpense,laba,laba20:laba,sisaOperasional,labaBersih:Math.max(0,sisaOperasional)};
+  return {totalIncome,manualIncome,totalExpense,laba,laba20:laba,profitBreakdown,sisaOperasional,labaBersih:Math.max(0,sisaOperasional)};
 }
 function renderProfitSummary(){
   const data=getProfitSummaryData(currentProfitFilter);
-  const labaEl=$('psLaba'),descEl=$('psDesc'),pendEl=$('psPendapatan'),pengeEl=$('psPengeluaran'),bersihEl=$('psLabaBersih');
+  const labaEl=$('psLaba'),descEl=$('psDesc'),pendEl=$('psPendapatan'),pengeEl=$('psPengeluaran'),bersihEl=$('psLabaBersih'),lblEl=$('psProfitLabel');
   if(!data){
     if(labaEl)labaEl.innerText='Pilih tanggal dulu';
     if(descEl)descEl.innerText='Pilih rentang tanggal custom';
     return;
   }
-  const {totalIncome,totalExpense,laba,sisaOperasional}=data;
+  const {totalIncome,totalExpense,laba,profitBreakdown,sisaOperasional}=data;
   const filterLabel={today:'Hari Ini',month:'Bulan Ini',year:'Tahun Ini',custom:'Custom'}[currentProfitFilter]||'';
-  // Angka utama Ringkasan Laba sekarang menampilkan SISA OPERASIONAL,
-  // supaya tidak rancu dengan limit laba 20%.
-  // Rumus: sisa operasional = 20% pendapatan - pengeluaran operasional.
+  const hasDigital=Number(profitBreakdown?.digitalOmzet||0)>0;
+  if(lblEl)lblEl.innerText=hasDigital?'Laba Est':'Limit 20%';
   if(labaEl){labaEl.innerText=formatRupiah(sisaOperasional);labaEl.style.color=sisaOperasional>=0?'#69f0ae':'#ff5252';}
-  if(descEl)descEl.innerText=`Sisa operasional ${filterLabel}: limit 20% ${formatRupiah(laba)} - terpakai ${formatRupiah(totalExpense)}`;
+  if(descEl)descEl.innerText=hasDigital
+    ? `Sisa operasional ${filterLabel}: laba est ${formatRupiah(laba)} (20% Reg + PPOB ${formatRupiah(profitBreakdown.digitalProfit)}) - terpakai ${formatRupiah(totalExpense)}`
+    : `Sisa operasional ${filterLabel}: limit 20% ${formatRupiah(laba)} - terpakai ${formatRupiah(totalExpense)}`;
   if(pendEl)pendEl.innerText=formatRupiah(totalIncome);
   if(pengeEl)pengeEl.innerText=formatRupiah(totalExpense);
   if(bersihEl){bersihEl.innerText=formatRupiah(laba);bersihEl.style.color=laba>=0?'#69f0ae':'#ff5252';}
@@ -6287,10 +6384,13 @@ function renderFinanceReport(){
   const expenseTotal=expenses.reduce((s,t)=>s+Number(t.amount||0),0) - piutangOffset;
   const cashOut=rows.filter(t=>isCashOut(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const net=income+piutangPaymentTotal+goldSellTotal-expenseTotal;
-  const profit20=Math.round(income*.2);
+  const reportDatePred=p.mode==='all'?null:(d=>Boolean(p.start&&p.end&&d>=p.start&&d<=p.end));
+  const profitBreakdown=computeEstimatedGrossProfit(income,reportDatePred);
+  const profit20=profitBreakdown.totalProfit;
   const opsRemain=Math.round(profit20-expenseTotal);
   const set=(id,val,cls)=>{const el=$(id);if(el){el.innerText=formatRupiah(val);if(cls)el.className='num '+cls}};
   set('reportIncome',income,'green');set('reportExpense',expenseTotal,'red');set('reportNet',net,net>=0?'blue':'red');set('reportCashOut',cashOut,'gold');set('reportProfit20',profit20,'blue');set('reportOpsRemain',opsRemain,opsRemain>=0?'green':'red');
+  if($('reportProfitLabel'))$('reportProfitLabel').innerText=profitBreakdown.digitalOmzet>0?'Laba Est (20% + PPOB)':'Laba 20%';
   if($('reportPeriodLabel'))$('reportPeriodLabel').innerText=p.mode==='range'?`${p.start||'-'} s.d ${p.end||'-'}`:p.label;
   if($('reportCount'))$('reportCount').innerText=`${rows.length} data`;
   const byCat={};expenses.forEach(t=>{const nm=getExpenseCategoryName(t);if(!byCat[nm])byCat[nm]={total:0,rows:[]};byCat[nm].total+=Number(t.amount||0);byCat[nm].rows.push(t)});
@@ -6455,7 +6555,7 @@ function buildDailyCsvRows(rows){
     const totalIncome=r.fbIncome+r.manualIncome;
     const totalCashOut=r.cashQris+r.cashTabungan+r.cashLainnya;
     const saldoBersih=totalIncome-r.businessExpense;
-    const laba20=totalIncome*.2;
+    const laba20=computeEstimatedGrossProfit(totalIncome,date=>date===d).totalProfit;
     const labaBersih20=laba20-r.businessExpense;
     return [d,r.fbIncome,r.manualIncome,totalIncome,r.businessExpense,r.opsExpense,r.cashQris,r.cashTabungan,r.cashLainnya,totalCashOut,saldoBersih,laba20,labaBersih20];
   });
@@ -6485,7 +6585,8 @@ function downloadCsvReport(){
   const debtPay=rows.filter(isDebtPay).reduce((s,t)=>s+Number(t.amount||0),0);
   const saldoBersih=totalIncome+piutangPaymentTotal+goldSellTotal-businessExpense;
   const cashSetelahPindah=saldoBersih-totalCashOut;
-  const laba20=totalIncome*.2;
+  const csvDatePred=period.mode==='all'?null:(d=>d>=period.start&&d<=period.end);
+  const laba20=computeEstimatedGrossProfit(totalIncome,csvDatePred).totalProfit;
   const labaBersih20=laba20-businessExpense;
   const zakatEstimasi=laba20*.025;
   const printedAt=new Date().toLocaleString('id-ID',{timeZone:'Asia/Jakarta'});
@@ -6673,7 +6774,7 @@ function buildMonthlyDailyRows(rows){
     const totalCashOut=r.cashQris+r.cashTabungan+r.cashLainnya;
     const saldoBersih=totalIncome-totalExpense;
     const cashSetelahPindah=saldoBersih-totalCashOut;
-    const laba20=totalIncome*.2;
+    const laba20=computeEstimatedGrossProfit(totalIncome,date=>date===d).totalProfit;
     const labaBersih20=laba20-totalExpense;
     return [d,r.fbLock,r.fbLive,r.manualIncome,totalIncome,r.ops,r.expenseOther,totalExpense,r.cashQris,r.cashTabungan,r.cashLainnya,totalCashOut,saldoBersih,cashSetelahPindah,laba20,labaBersih20,r.count];
   });
@@ -6820,7 +6921,9 @@ async function downloadMonthlyFinanceReport(){
   const debtActive=getDebtSummary().active;
   const saldoBersih=totalIncome+piutangPayTotal+goldSellTotal-totalExpense;
   const cashSetelahPindah=saldoBersih-totalCashOut;
-  const laba20=totalIncome*.2;
+  const excelDatePred=currentFilter==='all'?null:((currentFilter==='range'&&period.start&&period.end)?(d=>d>=period.start&&d<=period.end):(d=>d.startsWith(targetMonth)));
+  const labaBreakdown=computeEstimatedGrossProfit(totalIncome,excelDatePred);
+  const laba20=labaBreakdown.totalProfit;
   const labaBersih20=laba20-totalExpense;
   const zakatEstimasi=laba20*.025;
   const zakatDibayar=zakatRows.filter(z=>!z.cancelled).reduce((s,z)=>s+Number(z.zakatPaid||0),0);
@@ -7259,6 +7362,7 @@ async function initApp(){try{if(!initSupabase())return;
   try{await loadGoldPurchases();}catch(e){console.warn('Tabel gold_purchases belum siap:',e)}
   try{await loadCashDrawerAudits();}catch(e){console.warn('Tabel audit cash fisik belum siap:',e)}
   restoreGoldPriceCache();
+  restoreDigitalTxsCache();
   restoreStockWatchlistState();
   try{await loadExpenseCategories();await ensureDefaultExpenseCategories();await migrateLegacyExpenseCategories();}catch(e){console.warn('Kategori belum siap:',e)}
   await migrateLegacyEmergencyAndGoldFromTransactions();
@@ -7266,9 +7370,9 @@ async function initApp(){try{if(!initSupabase())return;
   await loadZakatHistory();
   await loadReceivables();
   if(firebaseDb){
-    // Tunggu snapshot pertama Server Pusat hari ini. Panel tanggal lain baru dibaca saat halaman Server dibuka.
+    // Tunggu snapshot pertama Server Pusat hari ini + rincian PPOB agar laba est akurat.
     await Promise.race([
-      startTodayFirebaseWatch(),
+      Promise.all([startTodayFirebaseWatch(),loadServerPusatDigitalTxs()]),
       new Promise(r=>setTimeout(r,SERVER_TIMEOUT))
     ]);
     if(currentPage==='firebase')startFirebaseWatch(firebaseUploadDate||getLocalDateString());
