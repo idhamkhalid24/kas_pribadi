@@ -3022,6 +3022,7 @@ async function clearFullSupabaseData(){
     }
   }
 
+  const failedTables = [];
   for(const table of DELETABLE_TABLES){
     try{
       if(table==='transactions'){
@@ -3032,13 +3033,20 @@ async function clearFullSupabaseData(){
           .eq('owner_id', OWNER_ID)
           .neq('type', DEBT_IN_TYPE)
           .neq('type', DEBT_PAY_TYPE);
-        if(error) console.warn('Hapus data transactions info:', error);
+        if(error){
+          console.warn('Hapus data transactions info:', error);
+          failedTables.push(table);
+        }
         continue;
       }
       const { error } = await supabaseClient.from(table).delete().eq('owner_id', OWNER_ID);
-      if(error) console.warn('Hapus data ' + table + ' info:', error);
+      if(error){
+        console.warn('Hapus data ' + table + ' info:', error);
+        failedTables.push(table);
+      }
     }catch(err){
       console.warn('Gagal hapus tabel ' + table + ':', err);
+      failedTables.push(table);
     }
   }
 
@@ -3056,10 +3064,14 @@ async function clearFullSupabaseData(){
   try{await loadOpeningBalances();}catch(e){}
   try{await loadGoldPurchases();}catch(e){}
   try{await loadAutoDebitSettings();}catch(e){}
+  if(failedTables.length){
+    throw new Error('Sebagian tabel gagal dihapus (' + failedTables.join(', ') + '). Data terlindungi tetap aman.');
+  }
 }
 function resetLocalAfterFullDelete(){
   transactions=(transactions||[]).filter(isDebtTx);
   zakatHistory=[];
+  persistZakatLocal([]);
   // emergencyFundHistory (emergency_fund_entries) & goldPurchases (gold_purchases) DILINDUNGI & TIDAK direset!
   cashDrawerAudits=[];
   // auto_debit_settings, expense_categories, receivables (Buku Piutang), & transaksi Hutang Uang TIDAK direset
@@ -3969,6 +3981,7 @@ async function requestFullReset(){
       '• Semua target gaji (salary_targets)\n' +
       '• Hutang Uang & Buku Piutang yang sudah LUNAS' + (paidRec?` (${paidRec} piutang lunas)`:'') + '\n\n' +
       'DATA YANG AMAN (TIDAK DIHAPUS):\n' +
+      '✓ Saldo Awal Bulan Lalu (' + getOpeningBalances().length + ' data · Total: ' + formatRupiah(getOpeningBalanceTotal(null)) + ')\n' +
       '✓ Dana Darurat (Saldo: ' + formatRupiah(efBal) + ')\n' +
       '✓ Tabungan Emas (Sisa: ' + formatGoldGram(goldRemain) + ')\n' +
       '✓ auto_debit_settings (Status: ' + autoDebitLabel + ')\n' +
@@ -4845,7 +4858,8 @@ function normalizeCategoryForBackup(c,i){
 function getBackupPayload(){
   return {
     app:'alfajri-finance',
-    backupVersion:4,
+    backupVersion:5,
+    includeServerLock:true,
     exportedAt:getWibDateTimeString?getWibDateTimeString():new Date().toISOString(),
     owner_id:OWNER_ID,
     transactions:(transactions||[]),
@@ -4854,6 +4868,7 @@ function getBackupPayload(){
     emergencyFundEntries:(emergencyFundHistory||[]),
     goldPurchases:(goldPurchases||[]),
     openingBalances:getOpeningBalances(),
+    autoDebitSettings:autoDebitSettings?{enabled:!!autoDebitSettings.enabled,amount:Number(autoDebitSettings.amount||0),last_run_date:autoDebitSettings.last_run_date||null}:null,
     cashDrawerAudits:(cashDrawerAudits||[]).map(normalizeCashDrawerAudit),
     expenseCategories:(expenseCategories||[]).map(normalizeCategoryForBackup).filter(c=>c.name),
     receivables:Array.isArray(receivables)?receivables:[],
@@ -5032,6 +5047,23 @@ function parseKasBackupXlsxWorkbook(wb){
           const kat=String(row[iKat]||'').trim(), descRaw=String(row[iDesc]||'').trim();
           const coType=/tabungan/i.test(kat)?'tabungan':(/qris/i.test(kat)?'qris':'lainnya');
           txs.push({id:nextId(),date,description:descRaw.startsWith('[CASHOUT:')?descRaw:`${CASHOUT_PREFIX}${coType}] ${descRaw||'Cash Out'}`,amount:parseExcelNumCell(row[iNom]),type:'expense',category_name:kat||'Cash Out'});
+        }
+      }
+    }
+    const sStock=findSheet('Belanja Toko');
+    if(sStock){
+      const aoa=getRows(sStock);
+      const hdrIdx=aoa.findIndex(r=>r.some(c=>normCol(c)==='tanggal')&&r.some(c=>normCol(c).startsWith('nominal')));
+      if(hdrIdx>=0){
+        const hdr=aoa[hdrIdx].map(normCol);
+        const iDate=hdr.indexOf('tanggal'), iDesc=hdr.indexOf('deskripsi'), iSrc=hdr.indexOf('sumber'), iNom=hdr.findIndex(h=>h.startsWith('nominal'));
+        for(let r=hdrIdx+1;r<aoa.length;r++){
+          const row=aoa[r]||[], date=parseExcelDateCell(row[iDate]);
+          if(!date)continue;
+          const descRaw=String(row[iDesc]||'').trim(), src=String(row[iSrc]||'').trim();
+          const clean=stripExpenseSourcePrefixes(descRaw)||STOCK_PURCHASE_CATEGORY_NAME;
+          const fromLaci=/laci/i.test(src);
+          txs.push({id:nextId(),date,description:fromLaci?`${STOCK_PURCHASE_PREFIX}${LACI_FUNDED_PREFIX}${clean}`:`${STOCK_PURCHASE_PREFIX}${clean}`,amount:parseExcelNumCell(row[iNom]),type:'expense',category_name:STOCK_PURCHASE_CATEGORY_NAME});
         }
       }
     }
@@ -5274,21 +5306,34 @@ async function restoreOpeningBalances(importedList){
 }
 async function importFromText(){try{const raw=($('importDataText')?.value||'').trim();let rawParsed=null;if(pendingXlsxRestorePayload&&!raw){rawParsed=pendingXlsxRestorePayload;}else{if(!raw){showToast('Pilih file JSON/XLSX atau tempel data terlebih dahulu');return}rawParsed=JSON.parse(raw);}
   const parsed=(rawParsed&&rawParsed.backup&&typeof rawParsed.backup==='object')?rawParsed.backup:((rawParsed&&rawParsed.data&&typeof rawParsed.data==='object'&&!Array.isArray(rawParsed.transactions))?rawParsed.data:rawParsed);
-  const includeServerLock=Boolean(parsed&&parsed.includeServerLock===true);
-  // Support format baru {transactions,zakatHistory,expenseCategories,receivables,salaryTargets}, Excel XLSX parser, dan format lama array transaksi langsung.
-  let importedTx=[], importedZakat=[], importedEmergency=[], importedGold=[], importedOpening=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[];
+  const stripOfflineTxFields=(r={})=>{
+    const {
+      importedToOfflineAt, importedToOfflineAtMs, offlineImportSource, sourceReadActive,
+      sourceLastSeenAt, sourceLastSeenAtMs, sourceInactiveReason, sourceInactiveAt, sourceInactiveAtMs,
+      offlineSnapshotMonthKey, _offlineSnapshotMonthKey, syncedFromAdminDirectAt, syncedFromAdminDirectAtMs,
+      docId, firestoreId, _docId, source, ...clean
+    } = r || {};
+    return clean;
+  };
+  const crossKasmTx=Array.isArray(parsed?.kasm_expenses)||Array.isArray(parsed?.kasm_debts)||Array.isArray(parsed?.kasm_incomes)
+    ? [...(Array.isArray(parsed.kasm_expenses)?parsed.kasm_expenses:[]),...(Array.isArray(parsed.kasm_debts)?parsed.kasm_debts:[]),...(Array.isArray(parsed.kasm_incomes)?parsed.kasm_incomes:[])].map(stripOfflineTxFields)
+    : null;
+  const includeServerLock=Boolean((parsed&&(parsed.includeServerLock===true||parsed.app==='alfajri-finance'||(Array.isArray(parsed.transactions)&&parsed.transactions.some(isFirebaseUploaded))))||(crossKasmTx&&crossKasmTx.some(isFirebaseUploaded)));
+  // Support format baru {transactions,zakatHistory,expenseCategories,receivables,salaryTargets,openingBalances,autoDebitSettings}, lintas Desktop/Laporan (kasm_*), Excel XLSX parser, dan format lama array transaksi langsung.
+  let importedTx=[], importedZakat=[], importedEmergency=[], importedGold=[], importedOpening=[], importedCategories=[], importedCashDrawer=[], importedReceivables=[], importedSalaryTargets=[], importedAutoDebit=null;
   if(Array.isArray(parsed)){
     importedTx=parsed;
-  } else if(parsed&&typeof parsed==='object'&&(Array.isArray(parsed.transactions)||Array.isArray(parsed.zakatHistory)||Array.isArray(parsed.emergencyFundHistory)||Array.isArray(parsed.emergencyFundEntries)||Array.isArray(parsed.goldPurchases)||Array.isArray(parsed.openingBalances)||Array.isArray(parsed.expenseCategories)||Array.isArray(parsed.cashDrawerAudits)||Array.isArray(parsed.receivables)||Array.isArray(parsed.salaryTargets))){
-    importedTx=Array.isArray(parsed.transactions)?parsed.transactions:[];
+  } else if(parsed&&typeof parsed==='object'&&(crossKasmTx||Array.isArray(parsed.transactions)||Array.isArray(parsed.zakatHistory)||Array.isArray(parsed.emergencyFundHistory)||Array.isArray(parsed.emergencyFundEntries)||Array.isArray(parsed.goldPurchases)||Array.isArray(parsed.openingBalances)||Array.isArray(parsed.expenseCategories)||Array.isArray(parsed.cashDrawerAudits)||Array.isArray(parsed.receivables)||Array.isArray(parsed.salaryTargets)||(parsed.autoDebitSettings&&typeof parsed.autoDebitSettings==='object')||Array.isArray(parsed.kasm_receivables)||Array.isArray(parsed.kasm_emergency_entries)||Array.isArray(parsed.kasm_gold_purchases))){
+    importedTx=crossKasmTx||(Array.isArray(parsed.transactions)?parsed.transactions:[]);
     importedZakat=Array.isArray(parsed.zakatHistory)?parsed.zakatHistory:[];
-    importedEmergency=Array.isArray(parsed.emergencyFundEntries)?parsed.emergencyFundEntries:(Array.isArray(parsed.emergencyFundHistory)?parsed.emergencyFundHistory:[]);
-    importedGold=Array.isArray(parsed.goldPurchases)?parsed.goldPurchases:[];
+    importedEmergency=Array.isArray(parsed.emergencyFundEntries)?parsed.emergencyFundEntries:(Array.isArray(parsed.emergencyFundHistory)?parsed.emergencyFundHistory:(Array.isArray(parsed.kasm_emergency_entries)?parsed.kasm_emergency_entries.map(stripOfflineTxFields):[]));
+    importedGold=Array.isArray(parsed.goldPurchases)?parsed.goldPurchases:(Array.isArray(parsed.kasm_gold_purchases)?parsed.kasm_gold_purchases.map(stripOfflineTxFields):[]);
     importedOpening=Array.isArray(parsed.openingBalances)?parsed.openingBalances:[];
     importedCategories=Array.isArray(parsed.expenseCategories)?parsed.expenseCategories:[];
     importedCashDrawer=Array.isArray(parsed.cashDrawerAudits)?parsed.cashDrawerAudits:[];
-    importedReceivables=Array.isArray(parsed.receivables)?parsed.receivables:[];
+    importedReceivables=Array.isArray(parsed.receivables)?parsed.receivables:(Array.isArray(parsed.kasm_receivables)?parsed.kasm_receivables.map(stripOfflineTxFields):[]);
     importedSalaryTargets=Array.isArray(parsed.salaryTargets)?parsed.salaryTargets:[];
+    importedAutoDebit=(parsed.autoDebitSettings&&typeof parsed.autoDebitSettings==='object')?parsed.autoDebitSettings:null;
   } else throw new Error('format');
   const seenTxIds=new Set();
   importedTx=importedTx.map((t,idx)=>{
@@ -5331,9 +5376,21 @@ async function importFromText(){try{const raw=($('importDataText')?.value||'').t
       }
       const salCount=await restoreSalaryTargets(importedSalaryTargets);
       const obCount=await restoreOpeningBalances(importedOpening);
-      await Promise.all([loadTransactions(),loadZakatHistory(),loadEmergencyFundHistory(),loadGoldPurchases(),loadOpeningBalances().catch(()=>{})]);try{await loadCashDrawerAudits();}catch(e){}try{await loadReceivables();}catch(e){}try{await loadSalaryTargets();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
+      let adRestored=false;
+      if(importedAutoDebit){
+        try{
+          autoDebitSettings={
+            enabled:!!importedAutoDebit.enabled,
+            amount:Math.max(0,Math.round(Number(importedAutoDebit.amount||0))),
+            last_run_date:importedAutoDebit.last_run_date||null
+          };
+          await persistAutoDebitSettings();
+          adRestored=true;
+        }catch(e){console.warn('Restore auto_debit_settings info:',e);}
+      }
+      await Promise.all([loadTransactions(),loadZakatHistory(),loadEmergencyFundHistory(),loadGoldPurchases(),loadOpeningBalances().catch(()=>{})]);try{await loadCashDrawerAudits();}catch(e){}try{await loadReceivables();}catch(e){}try{await loadSalaryTargets();}catch(e){}try{await loadAutoDebitSettings();}catch(e){}await loadExpenseCategories();await migrateLegacyExpenseCategories();
       renderCategorySelects();render();closeImportModal();
-      showToast('Restore berhasil'+(importedTx.length?` · ${importedTx.length} trx`:``)+(obCount?` · ${obCount} saldo awal`:``)+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(recCount?` · ${recCount} piutang`:``)+(salCount?` · ${salCount} target gaji`:``)+(catCount?` · ${catCount} kategori`:``))
+      showToast('Restore berhasil'+(importedTx.length?` · ${importedTx.length} trx`:``)+(obCount?` · ${obCount} saldo awal`:``)+(importedZakat.length?` · ${importedZakat.length} zakat`:``)+(recCount?` · ${recCount} piutang`:``)+(salCount?` · ${salCount} target gaji`:``)+(adRestored?` · auto debet`:``)+(catCount?` · ${catCount} kategori`:``))
     }catch(e){console.warn('Restore gagal:',e);showToast('Restore gagal: '+(e?.message||'cek koneksi/database'))}
   },'Masukkan PIN Kas Pribadi untuk restore data');
 }catch(e){console.warn('Import gagal:',e);showToast('Format JSON/XLSX salah atau restore gagal')}}
