@@ -12,7 +12,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="assets/css/style.css?v=modern-banking-fix11-20260622">
-  <link rel="stylesheet" href="assets/css/new_override.css?v=ef-collapse-20261206">
+  <link rel="stylesheet" href="assets/css/new_override.css?v=laci-move-cat-20261226_01">
   <style id="kasPinLockStyle">
     /* PIN login gate: aplikasi tersembunyi sampai PIN benar */
     body.kas-locked main.app, body.kas-locked nav.nav, body.kas-locked button.fab { display:none !important; }
@@ -526,6 +526,43 @@
     </div>
   </div>
 
+  <!-- Modal Pindah Kategori / Sumber Dana Pengeluaran -->
+  <div id="editExpenseMetaModal" class="modal hidden" style="z-index:1100">
+    <div class="box" style="max-width:410px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+        <div>
+          <h3 id="editTxModalTitle">Pindah Kategori Pengeluaran</h3>
+          <small id="editTxMetaInfo" class="small" style="display:block;margin-top:2px"></small>
+        </div>
+        <button class="x" type="button" onclick="closeEditExpenseMetaModal()">×</button>
+      </div>
+      <div class="field">
+        <label class="small" style="display:block;font-weight:800;margin-bottom:4px;color:var(--ink2)">Deskripsi</label>
+        <input type="text" id="editTxDesc" placeholder="Deskripsi pengeluaran">
+      </div>
+      <div class="field">
+        <label class="small" style="display:block;font-weight:800;margin-bottom:4px;color:var(--ink2)">Sumber Dana / Efek ke Laci Toko</label>
+        <select id="editTxSource" onchange="onEditExpenseSourceChange()">
+          <option value="laci">Cash Laci Toko (Potong Setoran Kasir, Bukan Ops Toko)</option>
+          <option value="ops">Operasional Toko [OPS] (Potong Setoran Kasir &amp; Masuk Ops)</option>
+          <option value="main">Kas Umum / Pribadi (Tidak Potong Laci Toko)</option>
+        </select>
+        <div id="editTxSourceHint" class="small" style="margin-top:4px;font-weight:700"></div>
+      </div>
+      <div id="editTxCategoryWrap" class="field">
+        <label class="small" style="display:block;font-weight:800;margin-bottom:4px;color:var(--ink2)">Kategori Pengeluaran</label>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
+          <select id="editTxCategory" onchange="onEditExpenseCategoryChange()"></select>
+          <button class="mini-btn" style="min-width:80px" onclick="openCategoryModal()" type="button">+ Kategori</button>
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn secondary" type="button" onclick="closeEditExpenseMetaModal()">Batal</button>
+        <button class="btn" id="btnSaveEditExpenseMeta" type="button" onclick="saveEditExpenseMeta()">Simpan</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Semua Pengeluaran -->
   <div id="expenseListModal" class="modal hidden">
     <div class="box" style="max-width:420px;width:100%">
@@ -831,6 +868,7 @@
       <div id="expenseFundingField" class="field hidden">
         <select id="expenseFundingSource" onchange="updateExpenseFundingHint()">
           <option value="main">Sumber Dana: Kas / Operasional</option>
+          <option value="laci">Sumber Dana: Cash Laci Toko</option>
           <option value="emergency_fund">Sumber Dana: Dana Darurat</option>
         </select>
         <div id="expenseFundingHint" class="small" style="margin-top:4px;font-weight:700;color:var(--ink2)"></div>
@@ -926,6 +964,10 @@
           <div class="breakdown-row">
             <span class="breakdown-label">Operasional Toko</span>
             <b id="opsTodayHomeTotal" class="breakdown-val num" style="color:var(--orange)" onclick="openOpsModal()">Rp 0</b>
+          </div>
+          <div id="laciFundedBreakdownRow" class="breakdown-row" style="display:none">
+            <span class="breakdown-label">Ambil Laci (Kategori Lain)</span>
+            <b id="laciFundedTodayHomeTotal" class="breakdown-val num" style="color:#7c3aed" onclick="goPage('history')">Rp 0</b>
           </div>
           <div class="breakdown-row">
             <span class="breakdown-label">QRIS</span>
@@ -1524,6 +1566,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=zakat-ef-partial-20261215_01"></script>
+<script src="assets/js/app.js?v=laci-move-cat-20261226_01"></script>
 </body>
 </html>

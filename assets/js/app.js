@@ -187,8 +187,8 @@ function openTransactionModal(opts={}){
   // Khusus tombol FAB + Transaksi: langsung terbuka penuh seperti gambar pertama.
   // Detail lanjutan otomatis tampil, tipe otomatis Pengeluaran, kategori langsung muncul,
   // jadi tidak perlu klik Detail lanjutan dulu.
-  if((isFab||opts.fundingSource==='emergency_fund'||opts.type==='expense')&&type)type.value='expense';
-  if(fsEl)fsEl.value=opts.fundingSource==='emergency_fund'?'emergency_fund':'main';
+  if((isFab||opts.fundingSource==='emergency_fund'||opts.fundingSource==='laci'||opts.type==='expense')&&type)type.value='expense';
+  if(fsEl)fsEl.value=(opts.fundingSource==='emergency_fund'||opts.fundingSource==='laci')?opts.fundingSource:'main';
   if(adv)adv.open=!!isFab;
   if(desc)try{desc.blur();}catch(e){}
   renderCategorySelects();
@@ -213,6 +213,7 @@ const EMERGENCY_CATEGORY_NAME='Dana Darurat';
 const EMERGENCY_RATE=0.05;
 const EMERGENCY_PREFIX='[DANA_DARURAT:';
 const EMERGENCY_FUNDED_PREFIX='[SUMBER:DANA_DARURAT] ';
+const LACI_FUNDED_PREFIX='[SUMBER:LACI] ';
 const GOLD_CATEGORY_NAME='Tabungan Emas';
 const GOLD_PREFIX='[EMAS:BELI:';
 const GOLD_SELL_PREFIX='[EMAS:JUAL:';
@@ -273,6 +274,18 @@ function cleanEmergencyFundedDesc(desc){
     .replace(/\[(?:EF|GP):[^\]]+\]\s*/gi,'')
     .trim();
 }
+function isLaciFundedTx(t={}){
+  return !!(t&&t.type==='expense'&&!isEmergencyFundedTx(t)&&/\[SUMBER:LACI\]/i.test(String(t.description||'')));
+}
+function cleanLaciFundedDesc(desc){
+  return String(desc||'').replace(/\[SUMBER:LACI\]\s*/gi,'').trim();
+}
+function stripExpenseSourcePrefixes(desc){
+  return String(desc||'')
+    .replace(/^\[OPS\]\s*/i,'')
+    .replace(/\[SUMBER:LACI\]\s*/gi,'')
+    .trim();
+}
 function isGoldSellTx(t={}){
   return !!(t&&t.type==='income'&&String(t.description||'').includes(GOLD_SELL_PREFIX));
 }
@@ -328,13 +341,18 @@ async function migrateLegacyExpenseCategories(){
   }catch(e){console.warn('Migrasi kategori lama gagal:',e);showToast('Migrasi kategori lama gagal: '+(e.message||e));}
 }
 function renderCategorySelects(selectedId){
-  const sel=$('expenseCategorySelect');if(!sel)return;
+  const sel=$('expenseCategorySelect');
   sortExpenseCategories();
-  if(!expenseCategories.length){sel.innerHTML='<option value="">Jalankan SQL kategori dulu</option>';return;}
-  const def=getDefaultExpenseCategory();
-  const value=selectedId||sel.value||(def?def.id:'');
-  sel.innerHTML=expenseCategories.map(c=>`<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
-  if(value)sel.value=String(value);
+  if(sel){
+    if(!expenseCategories.length){sel.innerHTML='<option value="">Jalankan SQL kategori dulu</option>';}
+    else{
+      const def=getDefaultExpenseCategory();
+      const value=selectedId||sel.value||(def?def.id:'');
+      sel.innerHTML=expenseCategories.map(c=>`<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+      if(value)sel.value=String(value);
+    }
+  }
+  if(typeof renderEditTxCategorySelect==='function')renderEditTxCategorySelect(selectedId);
 }
 function resetCategoryForm(){const id=$('categoryEditId'),inp=$('categoryNameInput'),btn=$('btnSaveCategory');if(id)id.value='';if(inp){inp.value='';inp.focus()}if(btn)btn.innerText='Simpan Kategori'}
 function renderCategoryModal(){
@@ -367,16 +385,20 @@ async function saveCategoryFromModal(){
   const editId=$('categoryEditId')?$('categoryEditId').value:'';
   const duplicate=(expenseCategories||[]).find(c=>String(c.name).toLowerCase()===name.toLowerCase()&&String(c.id)!==String(editId));
   if(duplicate){showToast('Kategori sudah ada');return;}
+  let newlyCreatedId=null;
   try{
     if(editId){
       const old=getCategoryById(editId);const {error}=await supabaseClient.from('expense_categories').update({name,updated_at:new Date().toISOString()}).eq('owner_id',OWNER_ID).eq('id',Number(editId));
       if(error)throw error;
       await supabaseClient.from('transactions').update({category_name:name}).eq('owner_id',OWNER_ID).eq('category_id',Number(editId));
+      newlyCreatedId=Number(editId);
       showToast(`Kategori ${old?old.name:''} diubah`);
     }else{
-      await insertExpenseCategory(name,(expenseCategories.length+1)*10);showToast('Kategori ditambahkan');
+      const created=await insertExpenseCategory(name,(expenseCategories.length+1)*10);
+      newlyCreatedId=created?.id||null;
+      showToast('Kategori ditambahkan');
     }
-    await loadExpenseCategories();resetCategoryForm();renderCategoryModal();renderCategorySelects();render();
+    await loadExpenseCategories();resetCategoryForm();renderCategoryModal();renderCategorySelects(newlyCreatedId);render();
   }catch(e){showToast('Gagal simpan kategori: '+(e.message||e));}
 }
 async function deleteCategory(id){
@@ -3233,7 +3255,8 @@ async function addTransaction(){
     const dateVal=$('inputDate').value,type=$('type').value;
     let desc=$('description').value.trim();
     const amount=getActualAmount($('amount').value);
-    const fundingSource=(type==='expense'&&$('expenseFundingSource')?.value==='emergency_fund')?'emergency_fund':'main';
+    const rawFs=type==='expense'?String($('expenseFundingSource')?.value||'main'):'main';
+    const fundingSource=(rawFs==='emergency_fund'||rawFs==='laci')?rawFs:'main';
     let categoryPayload={};
     if(type==='income'&&!desc)desc='Omset';
     if(type==='expense'){
@@ -3244,7 +3267,7 @@ async function addTransaction(){
       categoryPayload={category_id:Number(cat.id),category_name:cat.name};
     }
     if(!dateVal||amount<=0){showToast('Nominal tidak valid');return}
-    if(type==='expense'&&fundingSource==='main'){
+    if(type==='expense'&&(fundingSource==='main'||fundingSource==='laci')){
       const catNameLower=String(categoryPayload.category_name||'').trim().toLowerCase();
       if(catNameLower===ZAKAT_CATEGORY_NAME.toLowerCase()){
         showToast('Agar tidak double, gunakan tombol "Bayar" di kartu Zakat Mal (bisa cicil nominal bebas).',6000);
@@ -3301,13 +3324,19 @@ async function addTransaction(){
       goPage('home');
       return;
     }
-    await saveTransaction({id:Date.now(),date:dateVal,description:desc,amount,type,...categoryPayload});
+    let finalDesc=desc;
+    if(type==='expense'&&fundingSource==='laci'){
+      const cleanDesc=stripExpenseSourcePrefixes(desc)||(categoryPayload.category_name||'Pengeluaran');
+      const isOpsCat=String(categoryPayload.category_name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase();
+      finalDesc=(isOpsCat?OPS_PREFIX:LACI_FUNDED_PREFIX)+cleanDesc;
+    }
+    await saveTransaction({id:Date.now(),date:dateVal,description:finalDesc,amount,type,...categoryPayload});
     await loadTransactions();
-    render();
+    render();renderCashFisik();
     $('description').value='';$('amount').value='';$('liveAmountPreview').innerText='';$('inputDate').value=getLocalDateString();
     if($('expenseFundingSource'))$('expenseFundingSource').value='main';
     const adv=$('transactionAdvanced');if(adv)adv.open=false;
-    renderCategorySelects();closeTransactionModal();showToast('Transaksi tersimpan');goPage('home');
+    renderCategorySelects();closeTransactionModal();showToast(fundingSource==='laci'?'Transaksi Cash Laci tersimpan':'Transaksi tersimpan');goPage('home');
   }catch(e){showToast('Gagal simpan: '+e.message)}
 }
 function onHistoryRangeChange(){resetHistoryPaging();$('filterStartDate').value=$('filterStartDateHistory').value;$('filterEndDate').value=$('filterEndDateHistory').value;render();}
@@ -3448,9 +3477,12 @@ function updateExpenseFundingHint(){
   if(sel.value==='emergency_fund'){
     hint.style.color='var(--blue)';
     hint.innerText=`Saldo Dana Darurat: ${formatRupiah(getEmergencyFundTotalSavedAll())} · Muncul di Riwayat, TIDAK memotong Kas/Laba.`;
+  }else if(sel.value==='laci'){
+    hint.style.color='#6d28d9';
+    hint.innerText='Pakai Cash Laci Toko · Masuk kategori pilihan, memotong Cash Fisik & Setoran Kasir, TIDAK masuk Ops Toko.';
   }else{
     hint.style.color='var(--ink2)';
-    hint.innerText='Memotong Kas Utama / Saldo Bersih & Laba periode.';
+    hint.innerText='Memotong Kas Utama / Saldo Bersih & Laba periode (tidak memotong Laci Toko).';
   }
 }
 function updatePlaceholder(){
@@ -3534,7 +3566,7 @@ function getFilteredTransactions(){
   return transactions.filter(t=>currentFilter==='month'?t.date.startsWith(now.substring(0,7)):currentFilter==='range'?t.date>=s&&t.date<=e:true)
 }
 function getPeriodLabel(){const now=getLocalDateString();if(currentFilter==='today')return `Hari Ini (${now})`;if(currentFilter==='month')return `Bulan Ini`;if(currentFilter==='range')return `${$('filterStartDate').value} s.d ${$('filterEndDate').value}`;return 'Semua Riwayat'}
-function generateWhatsAppReport(){const f=getFilteredTransactions();let ti=0,te=0,inc=[],exp=[];f.forEach(t=>{if(t.type==='income'){ti+=t.amount;inc.push(`📥 ${t.date} | ${t.description} | +${formatRupiah(t.amount)}`)}else if(isBusinessExpense(t)){te+=t.amount;exp.push(`📤 ${t.date} | ${t.description} | -${formatRupiah(t.amount)}`)}});const labaTotal=getTotalProfit();const zakatDue=getCurrentZakatDue();let r=`📊 *LAPORAN alfajri*\nPeriode: ${getPeriodLabel()}\n\n💚 Pemasukan: ${formatRupiah(ti)}\n❤️ Pengeluaran: ${formatRupiah(te)}\n💙 Saldo: ${formatRupiah(ti-te)}\n💜 Laba 20% final s.d H-1: ${formatRupiah(labaTotal)}\n🕌 Zakat wajib final: ${formatRupiah(zakatDue)}\n\n`;if(inc.length)r+=`*PEMASUKAN*\n${inc.join('\n')}\n\n`;if(exp.length)r+=`*PENGELUARAN*\n${exp.join('\n')}\n\n`;return r+'_Dikirim dari alfajri Finance_'}
+function generateWhatsAppReport(){const f=getFilteredTransactions();let ti=0,te=0,inc=[],exp=[];f.forEach(t=>{if(t.type==='income'){ti+=t.amount;inc.push(`📥 ${t.date} | ${t.description} | +${formatRupiah(t.amount)}`)}else if(isBusinessExpense(t)){te+=t.amount;const d=isLaciFundedTx(t)?cleanLaciFundedDesc(t.description):t.description;exp.push(`📤 ${t.date} | ${d} | -${formatRupiah(t.amount)}`)}});const labaTotal=getTotalProfit();const zakatDue=getCurrentZakatDue();let r=`📊 *LAPORAN alfajri*\nPeriode: ${getPeriodLabel()}\n\n💚 Pemasukan: ${formatRupiah(ti)}\n❤️ Pengeluaran: ${formatRupiah(te)}\n💙 Saldo: ${formatRupiah(ti-te)}\n💜 Laba 20% final s.d H-1: ${formatRupiah(labaTotal)}\n🕌 Zakat wajib final: ${formatRupiah(zakatDue)}\n\n`;if(inc.length)r+=`*PEMASUKAN*\n${inc.join('\n')}\n\n`;if(exp.length)r+=`*PENGELUARAN*\n${exp.join('\n')}\n\n`;return r+'_Dikirim dari alfajri Finance_'}
 function sendWhatsAppReport(){if(!getFilteredTransactions().length){showToast('Tidak ada transaksi');return}const no=prompt('Nomor WhatsApp tujuan. Kosongkan untuk copy laporan.','');const report=generateWhatsAppReport();if(no&&no.trim()){let n=no.replace(/[^0-9]/g,'');if(n.startsWith('0'))n='62'+n.slice(1);if(!n.startsWith('62'))n='62'+n;window.open(`https://wa.me/${n}?text=${encodeURIComponent(report)}`,'_blank');showToast('Membuka WhatsApp')}else{navigator.clipboard.writeText(report).then(()=>showToast('Laporan disalin')).catch(()=>showToast('Gagal salin'))}}
 
 function isFirebaseUploaded(t){const d=String(t?.description||'');return !!(t&&t.__firebasePreview) || d.startsWith('[FIREBASE:') || d.startsWith('[SERVERPUSAT:')}
@@ -4139,13 +4171,14 @@ function render(){
 }
 function escapeHtml(s){return String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
 function getTransactionDetailMeta(t={}){
-  const co=isCashOut(t),debt=isDebtTx(t),zakat=isZakatExpenseTx(t),gold=isGoldPurchaseTx(t),goldSell=isGoldSellTx(t),efFunded=isEmergencyFundedTx(t),emergency=isEmergencyFundTx(t),drawer=isCashDrawerAdjustmentTx(t),autodebit=isAutoDebitTx(t);
+  const co=isCashOut(t),debt=isDebtTx(t),zakat=isZakatExpenseTx(t),gold=isGoldPurchaseTx(t),goldSell=isGoldSellTx(t),efFunded=isEmergencyFundedTx(t),laciFunded=isLaciFundedTx(t),emergency=isEmergencyFundTx(t),drawer=isCashDrawerAdjustmentTx(t),autodebit=isAutoDebitTx(t);
   let desc='';
   if(co)desc=cleanCashOutDesc(t.description);
   else if(debt)desc=cleanDebtDesc(t.description);
   else if(zakat)desc=cleanZakatDesc(t.description);
   else if(gold||goldSell)desc=cleanGoldDesc(t.description);
   else if(efFunded)desc=cleanEmergencyFundedDesc(t.description);
+  else if(laciFunded)desc=cleanLaciFundedDesc(t.description);
   else if(emergency)desc='Tabungan Dana Darurat';
   else if(drawer)desc=cleanCashDrawerAdjustmentDesc(t.description);
   else if(autodebit)desc=cleanAutoDebitDesc(t.description);
@@ -4158,7 +4191,9 @@ function getTransactionDetailMeta(t={}){
   const chipClass=t.type==='expense'&&!co&&!efFunded?'redchip':'';
   const sourceBadgeHtml=efFunded
     ?'<span class="ef-source-badge">Sumber: Dana Darurat · Tidak potong Kas/Laba</span>'
-    :(goldSell?'<span class="gold-sell-badge">Masuk Kas Utama</span>':(gold?'<span class="gold-source-badge">Kas Utama</span>':''));
+    :(laciFunded
+      ?'<span class="laci-source-badge">Pakai Cash Laci</span>'
+      :(goldSell?'<span class="gold-sell-badge">Masuk Kas Utama</span>':(gold?'<span class="gold-source-badge">Kas Utama</span>':'')));
   return {desc:desc||label,label,sign,color,icon,iconClass:isIn?'in':'out',chipClass,sourceBadgeHtml};
 }
 function renderTransactionDetailCard(t={},opts={}){
@@ -4174,8 +4209,22 @@ function renderTransactionDetailCard(t={},opts={}){
 function isProtectedServerPusatOmsetTx(t={}){
   return /Omset Server Pusat Hari Ini/i.test(cleanFirebaseDesc(t&&t.description));
 }
+function canEditExpenseMeta(t={}){
+  if(!t||t.type!=='expense'||t.__firebasePreview)return false;
+  const desc=String(t.description||'');
+  if(isCashOut(t)||isEmergencyFundedTx(t)||isEmergencyFundTx(t)||isAutoEmergencyFundTx(t))return false;
+  if(isZakatExpenseTx(t)||isGoldPurchaseTx(t)||isDebtTx(t)||isCashDrawerAdjustmentTx(t))return false;
+  if(isAutoDebitTx(t)||isSalaryFundTx(t)||isPiutangExpenseTx(t)||isFirebaseUploaded(t))return false;
+  if(desc.startsWith('[AUTO-HUTANG-STAFF:'))return false;
+  if(/^Memo\s+/i.test(desc)&&/ambil bonus/i.test(desc))return false;
+  return true;
+}
 function renderHistoryTransactionCard(t={}){
-  const action=isProtectedServerPusatOmsetTx(t)?'':`<button class="x history-delete-btn" onclick="deleteTransaction(${Number(t.id)})" type="button" title="Hapus transaksi" aria-label="Hapus transaksi">×</button>`;
+  if(isProtectedServerPusatOmsetTx(t))return renderTransactionDetailCard(t,{actionHtml:''});
+  const canEdit=canEditExpenseMeta(t);
+  const editBtn=canEdit?`<button class="mini-btn history-edit-btn" onclick="openEditExpenseMetaModal(${Number(t.id)})" type="button" title="Pindah kategori / sumber dana" aria-label="Pindah kategori">${isOpsExpense(t)?'Pindah':'Ubah'}</button>`:'';
+  const delBtn=`<button class="x history-delete-btn" onclick="deleteTransaction(${Number(t.id)})" type="button" title="Hapus transaksi" aria-label="Hapus transaksi">×</button>`;
+  const action=`<div class="history-btn-row">${editBtn}${delBtn}</div>`;
   return renderTransactionDetailCard(t,{actionHtml:action});
 }
 function normalizeCategoryForBackup(c,i){
@@ -4870,7 +4919,7 @@ function deleteDebtWithPin(id){
 // tetap dihitung sebagai pengeluaran biasa di Riwayat.
 // =====================================================
 const OPS_PREFIX='[OPS] ';
-function isOpsExpense(t){return !!(t&&t.type==='expense'&&!isEmergencyFundedTx(t)&&String(t.description||'').startsWith(OPS_PREFIX))}
+function isOpsExpense(t){return !!(t&&t.type==='expense'&&!isEmergencyFundedTx(t)&&!isLaciFundedTx(t)&&String(t.description||'').startsWith(OPS_PREFIX))}
 function handleOpsAmountPreview(input){$('opsAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):''}
 function openOpsModal(){
   $('opsDesc').value='';$('opsAmount').value='';$('opsAmountPreview').innerText='';
@@ -4887,7 +4936,7 @@ function renderOpsTodayList(){
   const te=$('opsTodayTotal');if(te)te.innerText=formatRupiah(total);
   const list=$('opsTodayList');if(!list)return;
   if(!rows.length){list.innerHTML='<div class="empty">Belum ada operasional hari ini</div>';return;}
-  list.innerHTML=rows.map(t=>`<div class="ops-list-item"><div style="min-width:0;flex:1"><b style="font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(String(t.description||'').replace(OPS_PREFIX,''))}</b><small style="color:var(--muted)">${t.date}</small></div><b class="num red" style="font-size:13px;white-space:nowrap">-${formatRupiah(t.amount).replace('Rp','')}</b><button class="x" onclick="deleteOpsWithPin(${t.id})">×</button></div>`).join('');
+  list.innerHTML=rows.map(t=>`<div class="ops-list-item"><div style="min-width:0;flex:1"><b style="font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(String(t.description||'').replace(OPS_PREFIX,''))}</b><small style="color:var(--muted)">${t.date}</small></div><b class="num red" style="font-size:13px;white-space:nowrap">-${formatRupiah(t.amount).replace('Rp','')}</b><div class="ops-item-actions"><button type="button" class="mini-btn ops-move-btn" onclick="openEditExpenseMetaModal(${Number(t.id)},{fromOpsModal:true})" title="Pindah ke kategori lain (tetap potong laci)">Pindah</button><button class="x" onclick="deleteOpsWithPin(${t.id})">×</button></div></div>`).join('');
 }
 function deleteOpsWithPin(id){
   closeOpsModal();
@@ -4896,7 +4945,7 @@ function deleteOpsWithPin(id){
       try{
         await deleteTransactionFromDB(id);
         await loadTransactions();
-        render();
+        render();renderCashFisik();
         showToast('Operasional dihapus');
       }catch(e){showToast('Gagal hapus: '+e.message)}
       setTimeout(()=>{openOpsModal();},200);
@@ -4913,11 +4962,182 @@ async function addOpsExpense(){
     const cat=getCategoryByName(OPS_CATEGORY_NAME)||getDefaultExpenseCategory();
     await saveTransaction({id:Date.now(),date:today,description:OPS_PREFIX+desc,amount,type:'expense',category_id:cat?Number(cat.id):null,category_name:cat?cat.name:OPS_CATEGORY_NAME});
     await loadTransactions();
-    render();
+    render();renderCashFisik();
     renderOpsTodayList();
     $('opsDesc').value='';$('opsAmount').value='';$('opsAmountPreview').innerText='';
     showToast('Operasional toko tersimpan');
   }catch(e){showToast('Gagal simpan: '+e.message)}
+}
+
+// =====================================================
+// PINDAH KATEGORI & SUMBER DANA PENGELUARAN
+// Memungkinkan [OPS] dipindah ke kategori pribadi (Kebutuhan Rumah, Pribadi, dll)
+// dengan tetap memakai sumber dana Cash Laci Toko ([SUMBER:LACI]).
+// =====================================================
+let editingExpenseMetaState=null;
+function getEditableCategoriesForMove(sourceMode){
+  sortExpenseCategories();
+  const blocked=new Set([
+    ZAKAT_CATEGORY_NAME.toLowerCase(),
+    EMERGENCY_CATEGORY_NAME.toLowerCase(),
+    GOLD_CATEGORY_NAME.toLowerCase(),
+    CASH_DRAWER_MINUS_CATEGORY_NAME.toLowerCase(),
+    CASH_DRAWER_PLUS_CATEGORY_NAME.toLowerCase()
+  ]);
+  const list=(expenseCategories||[]).filter(c=>!blocked.has(String(c.name||'').trim().toLowerCase()));
+  if(sourceMode==='ops')return list;
+  const nonOps=list.filter(c=>String(c.name||'').trim().toLowerCase()!==OPS_CATEGORY_NAME.toLowerCase());
+  return nonOps.length?nonOps:list;
+}
+function pickDefaultPersonalCategory(cats){
+  const list=Array.isArray(cats)?cats:[];
+  const preferred=['kebutuhan rumah','pribadi'];
+  for(const name of preferred){
+    const hit=list.find(c=>String(c.name||'').trim().toLowerCase()===name);
+    if(hit)return hit;
+  }
+  const custom=list.find(c=>{
+    const n=String(c.name||'').trim().toLowerCase();
+    return n!==DEFAULT_CATEGORY_NAME.toLowerCase()&&n!==OPS_CATEGORY_NAME.toLowerCase()&&n!==AUTO_DEBIT_CATEGORY_NAME.toLowerCase()&&n!==SALARY_CATEGORY_NAME.toLowerCase();
+  });
+  return custom||list.find(c=>String(c.name||'').trim().toLowerCase()===DEFAULT_CATEGORY_NAME.toLowerCase())||list[0]||null;
+}
+function renderEditTxCategorySelect(selectedId){
+  const sel=$('editTxCategory');
+  if(!sel)return;
+  const src=$('editTxSource')?$('editTxSource').value:'laci';
+  const cats=getEditableCategoriesForMove(src);
+  if(!cats.length){sel.innerHTML='<option value="">Belum ada kategori</option>';return;}
+  const current=selectedId!==undefined&&selectedId!==null&&selectedId!==''?String(selectedId):String(sel.value||'');
+  sel.innerHTML=cats.map(c=>`<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+  if(src==='ops'){
+    const opsCat=getCategoryByName(OPS_CATEGORY_NAME);
+    if(opsCat&&cats.some(c=>String(c.id)===String(opsCat.id)))sel.value=String(opsCat.id);
+    return;
+  }
+  if(current&&cats.some(c=>String(c.id)===current)){
+    sel.value=current;
+  }else{
+    const def=pickDefaultPersonalCategory(cats);
+    if(def)sel.value=String(def.id);
+  }
+}
+function updateEditExpenseSourceUi(){
+  const srcEl=$('editTxSource'),hintEl=$('editTxSourceHint'),catWrap=$('editTxCategoryWrap');
+  if(!srcEl)return;
+  const src=srcEl.value||'laci';
+  if(catWrap)catWrap.classList.toggle('hidden',src==='ops');
+  if(hintEl){
+    if(src==='laci'){
+      hintEl.style.color='#6d28d9';
+      hintEl.innerText='Tetap memotong Cash Fisik & Setoran Kasir di Admin/Staff, tapi di Kas Pribadi masuk kategori pilihan (bukan Ops Toko).';
+    }else if(src==='ops'){
+      hintEl.style.color='var(--orange)';
+      hintEl.innerText='Masuk sebagai Operasional Toko [OPS] dan memotong Cash Fisik & Setoran Kasir.';
+    }else{
+      hintEl.style.color='var(--ink2)';
+      hintEl.innerText='Hanya memotong Kas Utama / Saldo Bersih Kas Pribadi, TIDAK memotong laci & setoran kasir.';
+    }
+  }
+}
+function onEditExpenseSourceChange(){
+  updateEditExpenseSourceUi();
+  renderEditTxCategorySelect();
+}
+function onEditExpenseCategoryChange(){}
+function openEditExpenseMetaModal(id,opts={}){
+  const t=(transactions||[]).find(x=>Number(x.id)===Number(id));
+  if(!t){showToast('Transaksi tidak ditemukan');return;}
+  if(!canEditExpenseMeta(t)){showToast('Transaksi sistem ini tidak dapat dipindah kategorinya');return;}
+  const fromOpsModal=!!opts.fromOpsModal;
+  if(fromOpsModal)closeOpsModal();
+  editingExpenseMetaState={id:Number(t.id),fromOpsModal};
+  const wasOps=isOpsExpense(t);
+  const wasLaci=isLaciFundedTx(t);
+  const titleEl=$('editTxModalTitle'),infoEl=$('editTxMetaInfo'),descEl=$('editTxDesc'),srcEl=$('editTxSource');
+  if(titleEl)titleEl.innerText=wasOps?'Pindah Kategori Operasional':'Ubah Kategori & Sumber Dana';
+  if(infoEl)infoEl.innerText=`${t.date} · ${formatRupiah(t.amount)}`;
+  if(descEl)descEl.value=stripExpenseSourcePrefixes(cleanFirebaseDesc(t.description));
+  if(srcEl)srcEl.value=(wasOps||wasLaci)?'laci':'main';
+  let initialCatId=t.category_id||'';
+  if(!initialCatId&&t.category_name){
+    const byName=getCategoryByName(t.category_name);
+    if(byName)initialCatId=byName.id;
+  }
+  const initialCat=getCategoryById(initialCatId);
+  if(wasOps||(initialCat&&String(initialCat.name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase())){
+    const defPersonal=pickDefaultPersonalCategory(getEditableCategoriesForMove('laci'));
+    initialCatId=defPersonal?defPersonal.id:'';
+  }
+  updateEditExpenseSourceUi();
+  renderEditTxCategorySelect(initialCatId);
+  const modal=$('editExpenseMetaModal');
+  if(modal)modal.classList.remove('hidden');
+}
+function closeEditExpenseMetaModal(opts={}){
+  const modal=$('editExpenseMetaModal');
+  if(modal)modal.classList.add('hidden');
+  const st=editingExpenseMetaState;
+  editingExpenseMetaState=null;
+  if(st&&st.fromOpsModal&&opts.reopenOps!==false){
+    setTimeout(()=>{openOpsModal();},120);
+  }
+}
+async function saveEditExpenseMeta(){
+  if(!editingExpenseMetaState)return;
+  const tx=(transactions||[]).find(x=>Number(x.id)===Number(editingExpenseMetaState.id));
+  if(!tx){showToast('Transaksi tidak ditemukan');closeEditExpenseMetaModal({reopenOps:false});return;}
+  if(!supabaseClient){showToast('Supabase belum aktif');return;}
+  const src=$('editTxSource')?$('editTxSource').value:'laci';
+  const rawDesc=stripExpenseSourcePrefixes($('editTxDesc')?$('editTxDesc').value:'');
+  let nextDesc='',nextCatId=null,nextCatName='';
+  if(src==='ops'){
+    const opsCat=getCategoryByName(OPS_CATEGORY_NAME)||getDefaultExpenseCategory();
+    const clean=rawDesc||OPS_CATEGORY_NAME;
+    nextDesc=OPS_PREFIX+clean;
+    nextCatId=opsCat?Number(opsCat.id):null;
+    nextCatName=opsCat?opsCat.name:OPS_CATEGORY_NAME;
+  }else{
+    const catId=$('editTxCategory')?$('editTxCategory').value:'';
+    const cat=getCategoryById(catId)||getDefaultExpenseCategory();
+    if(!cat){showToast('Pilih kategori pengeluaran dulu');return;}
+    const catLower=String(cat.name||'').trim().toLowerCase();
+    if(catLower===ZAKAT_CATEGORY_NAME.toLowerCase()||catLower===EMERGENCY_CATEGORY_NAME.toLowerCase()){
+      showToast('Kategori Zakat / Dana Darurat tidak bisa dipilih di sini');
+      return;
+    }
+    const clean=rawDesc||cat.name||'Pengeluaran';
+    if(src==='laci'){
+      nextDesc=(catLower===OPS_CATEGORY_NAME.toLowerCase()?OPS_PREFIX:LACI_FUNDED_PREFIX)+clean;
+    }else{
+      nextDesc=clean;
+    }
+    nextCatId=Number(cat.id);
+    nextCatName=cat.name;
+  }
+  const btn=$('btnSaveEditExpenseMeta');
+  if(btn){btn.disabled=true;btn.innerText='Menyimpan...';}
+  try{
+    const {error}=await supabaseClient
+      .from('transactions')
+      .update({description:nextDesc,category_id:nextCatId,category_name:nextCatName})
+      .eq('owner_id',OWNER_ID)
+      .eq('id',Number(tx.id));
+    if(error)throw error;
+    await loadTransactions();
+    render();
+    renderCashFisik();
+    if(currentPage==='laporan')renderFinanceReport();
+    if(currentPage==='laci')renderCashDrawerPage();
+    closeEditExpenseMetaModal();
+    if(src==='laci')showToast(`Dipindah ke ${nextCatName} (Cash Laci Toko)`);
+    else if(src==='ops')showToast('Disimpan sebagai Operasional Toko [OPS]');
+    else showToast(`Dipindah ke ${nextCatName} (Kas Utama)`);
+  }catch(e){
+    showToast('Gagal update: '+(e.message||e));
+  }finally{
+    if(btn){btn.disabled=false;btn.innerText='Simpan';}
+  }
 }
 
 
@@ -5262,13 +5482,14 @@ function getTodayCashFisikData(){
   const manualIncome=(transactions||[]).filter(t=>t.type==='income'&&t.date===today&&!isFirebaseUploaded(t)).reduce((s,t)=>s+Number(t.amount||0),0);
   const fbTotal=Number(todayFirebaseIncomeTotal||0);
   const opsTotal=(transactions||[]).filter(t=>isOpsExpense(t)&&t.date===today).reduce((s,t)=>s+Number(t.amount||0),0);
+  const laciFundedTotal=(transactions||[]).filter(t=>isLaciFundedTx(t)&&t.date===today).reduce((s,t)=>s+Number(t.amount||0),0);
   const co=getTodayCashOutTotals();
-  const rawBase=roundRp(fbTotal-opsTotal-co.total);
+  const rawBase=roundRp(fbTotal-opsTotal-laciFundedTotal-co.total);
   const baseAmount=Math.max(0,rawBase);
   const latestAudit=getLatestCashDrawerAudit(today);
   const adjustmentAmount=getCashDrawerAppliedAdjustmentForDate(today);
   const cashFisik=Math.max(0,roundRp(baseAmount+adjustmentAmount));
-  return {today,manualIncome,fbTotal,opsTotal,co,rawBase,baseAmount,adjustmentAmount,cashFisik,latestAudit};
+  return {today,manualIncome,fbTotal,opsTotal,laciFundedTotal,co,rawBase,baseAmount,adjustmentAmount,cashFisik,latestAudit};
 }
 function getCashDrawerModalBasis(){
   const edit=findCashDrawerAudit(cashDrawerEditingId);
@@ -5589,7 +5810,7 @@ async function saveCashDrawerAudit(shouldNotify=false){
 
 function renderCashFisik(){
   const data=getTodayCashFisikData();
-  const manualIncome=data.manualIncome,fbTotal=data.fbTotal,opsTotal=data.opsTotal,co=data.co,cashFisik=data.cashFisik;
+  const manualIncome=data.manualIncome,fbTotal=data.fbTotal,opsTotal=data.opsTotal,laciFundedTotal=Number(data.laciFundedTotal||0),co=data.co,cashFisik=data.cashFisik;
   // Update home card gabungan
   const cfEl=$('cashFisikTotal');
   if(cfEl){cfEl.innerText=formatRupiah(cashFisik);cfEl.style.color=cashFisik<0?'var(--red)':'#2563eb';}
@@ -5599,6 +5820,7 @@ function renderCashFisik(){
     const parts=[];
     if(fbTotal>0)parts.push(`Server Pusat ${formatRupiah(fbTotal)}`);
     if(opsTotal>0)parts.push(`Ops -${formatRupiah(opsTotal)}`);
+    if(laciFundedTotal>0)parts.push(`Ambil Laci -${formatRupiah(laciFundedTotal)}`);
     if(co.qris>0)parts.push(`QRIS -${formatRupiah(co.qris)}`);
     if(co.tabungan>0)parts.push(`Tabungan -${formatRupiah(co.tabungan)}`);
     if(co.bonus>0)parts.push(`Tarik Bonus -${formatRupiah(co.bonus)}`);
@@ -5608,6 +5830,9 @@ function renderCashFisik(){
   }
   // Update ops total di breakdown
   const opsTodayHomeEl=$('opsTodayHomeTotal');if(opsTodayHomeEl)opsTodayHomeEl.innerText=formatRupiah(opsTotal);
+  const laciRow=$('laciFundedBreakdownRow'),laciVal=$('laciFundedTodayHomeTotal');
+  if(laciRow)laciRow.style.display=laciFundedTotal>0?'flex':'none';
+  if(laciVal)laciVal.innerText=formatRupiah(laciFundedTotal);
   const qEl=$('cashOutQrisTotal');if(qEl)qEl.innerText=formatRupiah(co.qris);
   const tEl=$('cashOutTabunganTotal');if(tEl)tEl.innerText=formatRupiah(co.tabungan);
   const bEl=$('cashOutBonusTotal');if(bEl)bEl.innerText=formatRupiah(co.bonus);
@@ -5716,7 +5941,10 @@ function showExpenseListTodayModal(){
     const amt=Math.abs(Number(t.amount||0));
     const sign=Number(t.amount)<0?'+':'-';
     const colorClass=Number(t.amount)<0?'green':'red';
-    return `<div class="item"><div class="left"><div class="icon out">-</div><div class="desc"><b>${escapeHtml(cleanFirebaseDesc(t.description))}</b><small>${t.date}</small>${getExpenseCategoryChip(t)}</div></div><div class="right"><b class="num ${colorClass}">${sign}${formatRupiah(amt).replace('Rp','')}</b></div></div>`;
+    const laciFunded=isLaciFundedTx(t);
+    const desc=laciFunded?cleanLaciFundedDesc(t.description):cleanFirebaseDesc(t.description);
+    const laciBadge=laciFunded?'<span class="laci-source-badge">Pakai Cash Laci</span>':'';
+    return `<div class="item"><div class="left"><div class="icon out">-</div><div class="desc"><b>${escapeHtml(desc)}</b><small>${t.date}</small><div>${getExpenseCategoryChip(t)}${laciBadge}</div></div></div><div class="right"><b class="num ${colorClass}">${sign}${formatRupiah(amt).replace('Rp','')}</b></div></div>`;
   }).join('')}
   $('expenseListModal').classList.remove('hidden');
 }
@@ -5774,7 +6002,7 @@ function showExpenseListModalFiltered(){
   $('expenseListSubtitle').innerText=`${expenses.length} transaksi · ${subtitle}`;
   const c=$('expenseListContent');
   if(!expenses.length){c.innerHTML='<div class="empty">Belum ada pengeluaran</div>';}
-  else{c.innerHTML=expenses.slice(0,100).map(t=>`<div class="item"><div class="left"><div class="icon out">-</div><div class="desc"><b>${escapeHtml(cleanFirebaseDesc(t.description))}${isFirebaseUploaded(t)?'<span class="lock-badge">SERVER LOCK</span>':''}</b><small>${t.date}</small>${getExpenseCategoryChip(t)}</div></div><div class="right"><b class="num red">-${formatRupiah(t.amount).replace('Rp','')}</b></div></div>`).join('')+(expenses.length>100?`<div class="empty">Ditampilkan 100 dari ${expenses.length} data</div>`:'')}
+  else{c.innerHTML=expenses.slice(0,100).map(t=>{const laciFunded=isLaciFundedTx(t);const desc=laciFunded?cleanLaciFundedDesc(t.description):cleanFirebaseDesc(t.description);const laciBadge=laciFunded?'<span class="laci-source-badge">Pakai Cash Laci</span>':'';return `<div class="item"><div class="left"><div class="icon out">-</div><div class="desc"><b>${escapeHtml(desc)}${isFirebaseUploaded(t)?'<span class="lock-badge">SERVER LOCK</span>':''}</b><small>${t.date}</small><div>${getExpenseCategoryChip(t)}${laciBadge}</div></div></div><div class="right"><b class="num red">-${formatRupiah(t.amount).replace('Rp','')}</b></div></div>`;}).join('')+(expenses.length>100?`<div class="empty">Ditampilkan 100 dari ${expenses.length} data</div>`:'')}
   $('expenseListModal').classList.remove('hidden');
 }
 function showExpenseListModal(){
@@ -5785,7 +6013,7 @@ function showExpenseListModal(){
   $('expenseListSubtitle').innerText=expenses.length+' transaksi pengeluaran (semua data)';
   const c=$('expenseListContent');
   if(!expenses.length){c.innerHTML='<div class="empty">Belum ada pengeluaran</div>';}
-  else{c.innerHTML=expenses.slice(0,100).map(t=>`<div class="item"><div class="left"><div class="icon out">-</div><div class="desc"><b>${escapeHtml(cleanFirebaseDesc(t.description))}${isFirebaseUploaded(t)?'<span class="lock-badge">SERVER LOCK</span>':''}</b><small>${t.date}</small>${getExpenseCategoryChip(t)}</div></div><div class="right"><b class="num red">-${formatRupiah(t.amount).replace('Rp','')}</b></div></div>`).join('')+(expenses.length>100?`<div class="empty">Ditampilkan 100 dari ${expenses.length} data</div>`:'')}
+  else{c.innerHTML=expenses.slice(0,100).map(t=>{const laciFunded=isLaciFundedTx(t);const desc=laciFunded?cleanLaciFundedDesc(t.description):cleanFirebaseDesc(t.description);const laciBadge=laciFunded?'<span class="laci-source-badge">Pakai Cash Laci</span>':'';return `<div class="item"><div class="left"><div class="icon out">-</div><div class="desc"><b>${escapeHtml(desc)}${isFirebaseUploaded(t)?'<span class="lock-badge">SERVER LOCK</span>':''}</b><small>${t.date}</small><div>${getExpenseCategoryChip(t)}${laciBadge}</div></div></div><div class="right"><b class="num red">-${formatRupiah(t.amount).replace('Rp','')}</b></div></div>`;}).join('')+(expenses.length>100?`<div class="empty">Ditampilkan 100 dari ${expenses.length} data</div>`:'')}
   $('expenseListModal').classList.remove('hidden');
 }
 function closeExpenseListModal(){$('expenseListModal').classList.add('hidden');}
@@ -5876,7 +6104,9 @@ function renderFinanceReport(){
     const catStyle=`--cat-bg:${pal.bg};--cat-bg-soft:${pal.bgSoft};--cat-border:${pal.border};--cat-bar:${pal.bar};--cat-ink:${pal.ink};--cat-muted:${pal.muted};`;
     const sorted=(info.rows||[]).slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||((Number(b.id)||0)-(Number(a.id)||0)));
     const detailRows=sorted.map(t=>{
-      const desc=cleanFirebaseDesc(t.description||'Pengeluaran');
+      const laciFunded=isLaciFundedTx(t);
+      const rawDesc=cleanFirebaseDesc(t.description||'Pengeluaran');
+      const desc=laciFunded?cleanLaciFundedDesc(rawDesc):rawDesc;
       const isMemo = desc.startsWith('Memo ') && desc.includes('ambil bonus');
       const isHutang = desc.startsWith('[AUTO-HUTANG-STAFF:');
       if (isMemo) {
@@ -5899,7 +6129,8 @@ function renderFinanceReport(){
           <b class="num" style="margin-left:12px; font-size:18px; white-space:nowrap; flex-shrink:0;">${formatRupiah(t.amount)}</b>
         </div>`;
       }
-      return `<div class="category-detail-row"><div style="min-width:0"><b>${escapeHtml(desc)}</b><small>${escapeHtml(t.date||'-')}</small></div><b class="num" style="font-size:12px;white-space:nowrap;color:${pal.ink}">${formatRupiah(t.amount)}</b></div>`;
+      const laciBadge=laciFunded?'<span class="laci-source-badge">Pakai Cash Laci</span>':'';
+      return `<div class="category-detail-row"><div style="min-width:0"><b>${escapeHtml(desc)}${laciBadge}</b><small>${escapeHtml(t.date||'-')}</small></div><b class="num" style="font-size:12px;white-space:nowrap;color:${pal.ink}">${formatRupiah(t.amount)}</b></div>`;
     }).join('');
     return `<div class="category-accordion" style="${catStyle}"><div class="category-accordion-head"><div class="category-accordion-title"><b>${escapeHtml(name)}</b><div class="category-accordion-meta"><small>${sorted.length} transaksi</small><small>${pct}% dari total</small></div><div class="progressbar"><span style="width:${Math.min(100,pct)}%"></span></div></div><div class="category-accordion-amount"><b class="num" style="font-size:13px;color:${pal.ink}">${formatRupiah(total)}</b><button class="mini-btn" type="button" style="background:${pal.bgSoft};border-color:${pal.border};color:${pal.ink}" onclick="toggleReportCategoryDetail(${idx})">Detail</button></div></div><div id="report-cat-detail-${idx}" class="category-accordion-detail hidden">${detailRows}</div></div>`;
   }).join('');
@@ -5987,6 +6218,7 @@ function getCsvTransactionDescription(t){
   if(isCashOut(t))return cleanCashOutDesc(t.description)||getCsvTransactionCategory(t);
   if(isGoldPurchaseTx(t)||isGoldSellTx(t))return cleanGoldDesc(t.description);
   if(isEmergencyFundedTx(t))return cleanEmergencyFundedDesc(t.description);
+  if(isLaciFundedTx(t))return cleanLaciFundedDesc(t.description);
   if(isOpsExpense(t))return String(t.description||'').replace(OPS_PREFIX,'');
   return cleanFirebaseDesc(t.description);
 }
@@ -5994,6 +6226,7 @@ function getCsvSourceLabel(t){
   if(t&&t.__firebasePreview)return 'Server Pusat Hari Ini (Live)';
   if(isFirebaseUploaded(t))return 'SERVER LOCK';
   if(isEmergencyFundedTx(t))return 'Dana Darurat (Tidak potong Kas)';
+  if(isLaciFundedTx(t))return 'Cash Laci Toko';
   return 'Manual';
 }
 function buildDailyCsvRows(rows){
@@ -6177,6 +6410,7 @@ function getMonthlyReportDesc(t){
   if(isCashOut(t))return cleanCashOutDesc(t.description)||getMonthlyReportCategory(t);
   if(isGoldPurchaseTx(t)||isGoldSellTx(t))return cleanGoldDesc(t.description);
   if(isEmergencyFundedTx(t))return cleanEmergencyFundedDesc(t.description);
+  if(isLaciFundedTx(t))return cleanLaciFundedDesc(t.description);
   if(isOpsExpense(t))return String(t.description||'').replace(OPS_PREFIX,'');
   return cleanFirebaseDesc(t.description);
 }
@@ -6184,6 +6418,7 @@ function getMonthlyReportSource(t){
   if(t&&t.__firebasePreview)return 'Server Pusat Hari Ini (Live)';
   if(isFirebaseUploaded(t))return 'SERVER LOCK / Supabase';
   if(isEmergencyFundedTx(t))return 'Dana Darurat (Tidak potong Kas)';
+  if(isLaciFundedTx(t))return 'Cash Laci Toko';
   return 'Manual';
 }
 function makeSheetFromAoa(data,cols,currencyCols,autoFilterRef){
