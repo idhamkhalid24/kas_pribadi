@@ -677,6 +677,34 @@ body.font-mode-misans {
   margin-left: 4px;
   vertical-align: middle;
 }
+.stock-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: #ccfbf1;
+  color: #0f766e;
+  border: 1px solid #99f6e4;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.saldo-awal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  margin-left: 4px;
+  vertical-align: middle;
+}
 .history-action-stack {
   display: flex;
   flex-direction: column;

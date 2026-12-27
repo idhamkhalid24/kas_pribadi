@@ -321,7 +321,7 @@
   </div>
 
   <div class="app">
-  <div id="categoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="categoryModalTitle">
+  <div id="categoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="categoryModalTitle" style="z-index:1150">
     <div class="box" style="max-width:420px;width:100%;border-radius:var(--r-xl)">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px">
         <div>
@@ -529,8 +529,58 @@
         <b style="font-size:14.3px;font-weight:800">Operasional Hari Ini</b>
         <span id="opsTodayTotal" class="num" style="font-size:14.3px;color:var(--orange);font-weight:500">Rp 0</span>
       </div>
-      <div id="opsTodayList" class="list" style="max-height:35vh;overflow-y:auto"></div>
+      <div id="opsTodayList" class="list" style="max-height:28vh;overflow-y:auto"></div>
+      <div id="opsMovedTodayWrap" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+          <b style="font-size:12.2px;font-weight:800;color:#6d28d9">Dipindah Kategori Lain (Tetap Potong Laci)</b>
+          <span id="opsMovedTodayTotal" class="num" style="font-size:12.5px;color:#6d28d9;font-weight:700">Rp 0</span>
+        </div>
+        <div id="opsMovedTodayList" class="list" style="max-height:22vh;overflow-y:auto"></div>
+      </div>
       <button class="btn secondary" onclick="closeOpsModal()" style="margin-top:12px">Tutup</button>
+    </div>
+  </div>
+
+  <!-- Modal Kelola Saldo Awal (Bulan Lalu) -->
+  <div id="openingBalanceModal" class="modal hidden">
+    <div class="box" style="max-width:420px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+        <div>
+          <h3>Saldo Awal (Bulan Lalu)</h3>
+          <small class="small" style="color:#0369a1;font-weight:700;display:block;margin-top:2px">Tabel khusus <code>opening_balances</code> · KEBAL reset bulanan.</small>
+        </div>
+        <button class="x" style="font-size:26.4px" onclick="closeOpeningBalanceModal()">×</button>
+      </div>
+
+      <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:var(--r-lg);padding:12px 14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:12px">
+        <div>
+          <div style="font-size:11px;font-weight:800;color:#0369a1;margin-bottom:3px;text-transform:uppercase;letter-spacing:.4px">Total Saldo Awal Aktif</div>
+          <div id="openingBalanceModalTotal" class="num" style="font-size:24.2px;font-weight:500;color:#0369a1">Rp 0</div>
+        </div>
+        <span id="openingBalanceTableBadge" class="pill" style="background:#e0f2fe;color:#0369a1">Supabase</span>
+      </div>
+
+      <div class="field">
+        <input type="date" id="obInputDate">
+      </div>
+      <div class="field amount-wrap">
+        <input type="number" inputmode="decimal" id="obInputAmount" placeholder="Nominal (dalam ribuan, cth 3000 = Rp 3.000.000)" oninput="handleOpeningBalanceAmountPreview(this)">
+        <span id="obAmountPreview" class="preview"></span>
+      </div>
+      <div class="field">
+        <input type="text" id="obInputDesc" placeholder="Keterangan (misal: Sisa kas / modal bulan lalu)">
+      </div>
+      <div class="row" style="margin-bottom:14px">
+        <button class="btn secondary" onclick="closeOpeningBalanceModal()">Tutup</button>
+        <button id="saveOpeningBalanceBtn" class="btn" style="background:#0284c7" onclick="saveOpeningBalanceFromModal()">Simpan Saldo Awal</button>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;border-top:1px solid #e0f2fe;padding-top:10px">
+        <b style="font-size:14.3px;font-weight:800">Riwayat Saldo Awal</b>
+        <span id="openingBalanceHistoryCount" class="num" style="font-size:13.2px;color:#0369a1;font-weight:500">0 data</span>
+      </div>
+      <div id="openingBalanceHistoryList" style="max-height:30vh;overflow-y:auto"></div>
+      <div class="small" style="margin-top:10px;color:#0369a1;font-weight:700">Menambah <b>Saldo Bersih</b>. TIDAK masuk Omzet, TIDAK kena Laba 20% &amp; Zakat, dan TIDAK terhapus saat Hapus Semua Data Full.</div>
     </div>
   </div>
 
@@ -548,21 +598,32 @@
         <label class="small" style="display:block;font-weight:800;margin-bottom:4px;color:var(--ink2)">Deskripsi</label>
         <input type="text" id="editTxDesc" placeholder="Deskripsi pengeluaran">
       </div>
-      <div class="field">
+      <div id="editTxSourceLockedBox" class="field hidden" style="background:#f5f3ff;border:1.5px solid #d8b4fe;border-radius:12px;padding:10px 12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b id="editTxSourceLockedTitle" style="font-size:12.5px;color:#5b21b6">Sumber Dana: Otomatis Cash Laci Toko (Fix)</b>
+          <span class="laci-source-badge" style="margin-left:0">Uang Laci</span>
+        </div>
+        <div id="editTxSourceLockedHint" class="small" style="margin-top:4px;color:#6d28d9;font-weight:700">Inputan Staff/Operasional otomatis tetap memotong Cash Fisik &amp; Setoran Kasir. Tidak perlu pilih sumber dana lagi.</div>
+        <button id="editTxUnlockSourceBtn" class="mini-btn hidden" type="button" onclick="unlockEditTxSourceSelector()" style="margin-top:8px;font-size:11px;padding:4px 9px;background:#fff;border-color:#d8b4fe;color:#6d28d9">Salah sumber? Ganti sumber dana</button>
+      </div>
+      <div id="editTxSourceField" class="field">
         <label class="small" style="display:block;font-weight:800;margin-bottom:4px;color:var(--ink2)">Sumber Dana / Efek ke Laci Toko</label>
         <select id="editTxSource" onchange="onEditExpenseSourceChange()">
           <option value="laci">Cash Laci Toko (Potong Setoran Kasir, Bukan Ops Toko)</option>
           <option value="ops">Operasional Toko [OPS] (Potong Setoran Kasir &amp; Masuk Ops)</option>
           <option value="main">Kas Umum / Pribadi (Tidak Potong Laci Toko)</option>
+          <option value="stock_main">Belanja Barang Toko · Kas Utama (Potong Saldo Bersih, Bukan Pengeluaran)</option>
+          <option value="stock_laci">Belanja Barang Toko · Cash Laci (Potong Saldo Bersih &amp; Laci, Bukan Pengeluaran)</option>
         </select>
         <div id="editTxSourceHint" class="small" style="margin-top:4px;font-weight:700"></div>
       </div>
       <div id="editTxCategoryWrap" class="field">
-        <label class="small" style="display:block;font-weight:800;margin-bottom:4px;color:var(--ink2)">Kategori Pengeluaran</label>
+        <label id="editTxCategoryLabel" class="small" style="display:block;font-weight:800;margin-bottom:4px;color:var(--ink2)">Kategori Pengeluaran</label>
         <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
           <select id="editTxCategory" onchange="onEditExpenseCategoryChange()"></select>
           <button class="mini-btn" style="min-width:80px" onclick="openCategoryModal()" type="button">+ Kategori</button>
         </div>
+        <div id="editTxCategoryHint" class="small" style="margin-top:5px;font-weight:700"></div>
       </div>
       <div class="row" style="margin-top:12px">
         <button class="btn secondary" type="button" onclick="closeEditExpenseMetaModal()">Batal</button>
@@ -866,12 +927,17 @@
           <select id="type" onchange="updatePlaceholder()">
             <option value="income">Pemasukan</option>
             <option value="expense">Pengeluaran</option>
+            <option value="stock_purchase">Belanja Barang Toko</option>
+            <option value="saldo_awal">Saldo Awal (Bulan Lalu)</option>
           </select>
         </div>
       </div>
       <div class="field amount-wrap">
         <input type="number" inputmode="decimal" enterkeyhint="done" id="amount" placeholder="Nominal" oninput="handleSmartAmount(this)">
         <span id="liveAmountPreview" class="preview"></span>
+      </div>
+      <div id="saldoAwalInfoField" class="field hidden">
+        <div id="saldoAwalInfoHint" class="small" style="padding:8px 10px;border-radius:10px;background:#f0f9ff;border:1px solid #bae6fd;color:#0369a1;font-weight:700">Disimpan ke tabel khusus <b>opening_balances</b> (kebal reset bulanan). Menambah Saldo Bersih, TIDAK masuk Pendapatan, Laba 20%, maupun Zakat.</div>
       </div>
       <div id="expenseFundingField" class="field hidden">
         <select id="expenseFundingSource" onchange="updateExpenseFundingHint()">
@@ -924,9 +990,13 @@
       <div class="hero">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
           <div class="label">Saldo Bersih · Semua Data Supabase</div>
-          <button id="fontSwitchBtn" type="button" onclick="toggleAppFont()">Aa Font</button>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" onclick="openOpeningBalanceModal()" style="border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.16);color:#fff;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">+ Saldo Awal</button>
+            <button id="fontSwitchBtn" type="button" onclick="toggleAppFont()">Aa Font</button>
+          </div>
         </div>
         <div id="netBalance" class="value num">Rp 0</div>
+        <div id="saldoAwalHeroNote" onclick="openOpeningBalanceModal()" style="display:none;font-size:11.5px;font-weight:700;color:rgba(255,255,255,.88);margin-top:-2px;margin-bottom:6px;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px"></div>
         <div class="mini">
           <span>Masuk <b id="totalIncome">Rp 0</b></span>
           <span>Keluar <b id="totalExpense" onclick="showExpenseListTodayModal()" style="cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px">Rp 0</b></span>
@@ -976,6 +1046,10 @@
           <div id="laciFundedBreakdownRow" class="breakdown-row" style="display:none">
             <span class="breakdown-label">Ambil Laci (Kategori Lain)</span>
             <b id="laciFundedTodayHomeTotal" class="breakdown-val num" style="color:#7c3aed" onclick="goPage('history')">Rp 0</b>
+          </div>
+          <div id="stockLaciBreakdownRow" class="breakdown-row" style="display:none">
+            <span class="breakdown-label">Belanja Barang Toko (Laci)</span>
+            <b id="stockLaciTodayHomeTotal" class="breakdown-val num" style="color:#0f766e" onclick="showStockPurchaseListModal()">Rp 0</b>
           </div>
           <div class="breakdown-row">
             <span class="breakdown-label">QRIS</span>
@@ -1134,6 +1208,30 @@
         <div class="home-section-body">
           <div class="small" style="margin-top:2px">Ikut filter Ringkasan Laba · Limit 20%: <span id="operationalTotal">Rp 0</span> · Terpakai: <span id="operationalSpent">Rp 0</span></div>
           <div id="limitWarning" class="small red" style="font-weight:800;margin-top:4px"></div>
+        </div>
+      </div>
+
+      <!-- Belanja Barang Toko (Kulakan / Modal Barang) -->
+      <div id="stockPurchaseCard" class="zakat-card home-section is-collapsed" style="border-color:#99f6e4;background:#f0fdfa">
+        <div class="zakat-header" onclick="toggleHomeSection('stockPurchaseCard')" style="cursor:pointer">
+          <div>
+            <div class="section-title" style="margin:0 0 4px;color:#0f766e">Belanja Barang Toko</div>
+            <div id="stockPurchaseSummaryAmt" class="num" style="font-size:22px;font-weight:500;color:#0f766e">Rp 0</div>
+          </div>
+          <div class="section-action-stack" onclick="event.stopPropagation()">
+            <button type="button" class="btn" style="width:auto;min-width:96px;padding:10px;background:#0f766e" onclick="openTransactionModal({type:'stock_purchase',fromFab:true})">+ Belanja</button>
+          </div>
+        </div>
+        <div class="home-section-body">
+          <div id="stockPurchaseFilterLabel" class="small" style="margin-top:3px;color:#0f766e;font-weight:700">Ikut filter Ringkasan Laba · Potong Saldo Bersih, tidak masuk Pengeluaran</div>
+          <div class="zakat-grid" style="margin-top:8px">
+            <div class="stat"><span>Jatah Modal (~80% Omzet)</span><b id="stockPurchaseModalShare" class="num" style="color:#0f766e">Rp 0</b></div>
+            <div class="stat" onclick="showStockPurchaseListModal()" style="cursor:pointer;border-color:#99f6e4;background:#fff"><span>Total Semua Data</span><b id="stockPurchaseAllTotal" class="num" style="color:#0f766e">Rp 0</b></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid #99f6e4">
+            <span class="small" style="color:#115e59;font-weight:700">Mengurangi Saldo Bersih &amp; kas toko, aman dari pembengkakan Pengeluaran / Laba 20%.</span>
+            <button type="button" class="ef-mini-btn" style="border-color:#99f6e4;color:#0f766e;white-space:nowrap" onclick="showStockPurchaseListModal()">Riwayat</button>
+          </div>
         </div>
       </div>
 
@@ -1377,7 +1475,7 @@
           <span class="lock-badge" style="background:var(--red-light);color:var(--red);border-color:#ffd7d0">PIN</span>
         </div>
         <button class="btn red" onclick="requestFullReset()">Hapus Semua Data Full</button>
-        <div class="small" style="margin-top:6px;color:var(--red);font-weight:700">Yang TIDAK dihapus: Dana Darurat, Tabungan Emas, auto_debit_settings, expense_categories, serta Hutang Uang &amp; Buku Piutang yang BELUM LUNAS (yang sudah lunas ikut dibersihkan).</div>
+        <div class="small" style="margin-top:6px;color:var(--red);font-weight:700">Yang TIDAK dihapus: Saldo Awal (Bulan Lalu), Dana Darurat, Tabungan Emas, auto_debit_settings, expense_categories, serta Hutang Uang &amp; Buku Piutang yang BELUM LUNAS (yang sudah lunas ikut dibersihkan).</div>
       </div>
 
       <div class="card">
@@ -1432,7 +1530,7 @@
           <div>
             <div class="section-title" style="color:var(--green)">Laporan Keuangan Rinci</div>
             <b style="font-size:15.4px;font-weight:800">Ringkasan + Pengeluaran per Kategori</b>
-            <div class="small" style="margin-top:3px">Cash out QRIS/Tabungan bukan pengeluaran bisnis.</div>
+            <div class="small" style="margin-top:3px">Cash Out QRIS/Tabungan &amp; Belanja Barang Toko bukan pengeluaran operasional.</div>
           </div>
           <button class="mini-btn" onclick="openCategoryModal()">Kategori</button>
         </div>
@@ -1458,7 +1556,10 @@
         <div class="report-kpi"><span>Cash Out</span><b id="reportCashOut" class="num gold">Rp 0</b></div>
         <div class="report-kpi"><span id="reportProfitLabel">Laba 20%</span><b id="reportProfit20" class="num blue">Rp 0</b></div>
         <div class="report-kpi"><span>Sisa Operasional</span><b id="reportOpsRemain" class="num green">Rp 0</b></div>
+        <div class="report-kpi" onclick="showStockPurchaseListModal()" style="cursor:pointer"><span>Belanja Barang Toko</span><b id="reportStockPurchase" class="num" style="color:#0f766e">Rp 0</b></div>
+        <div class="report-kpi"><span>Sisa Modal (~80%)</span><b id="reportModalRemain" class="num" style="color:#0f766e">Rp 0</b></div>
       </div>
+      <div id="reportSaldoAwalNote" class="small" style="display:none;margin:-2px 0 10px;padding:8px 10px;border-radius:10px;background:#f0f9ff;border:1px solid #bae6fd;color:#0369a1;font-weight:800"></div>
 
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
@@ -1574,6 +1675,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=ppob-profit-align-20261227"></script>
+<script src="assets/js/app.js?v=ops-keep-prefix-20261227"></script>
 </body>
 </html>
