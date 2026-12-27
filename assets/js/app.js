@@ -1,8 +1,32 @@
 const SUPABASE_URL='https://myxrvipyodadnldtomzs.supabase.co';
 const SUPABASE_ANON_KEY='sb_publishable_aG-kyasJNCEk2U9fN5T4qg_GfY0FpPH';
 const OWNER_ID='rocky-hijab';
+const KAS_SESSION_STORAGE_KEY='rocky_kas_session_token_v1';
 let kasSessionToken='';
-try{kasSessionToken=sessionStorage.getItem('rocky_kas_session_token_v1')||'';}catch(e){}
+function readSavedKasSessionToken(){
+  try{
+    const saved=localStorage.getItem(KAS_SESSION_STORAGE_KEY)||'';
+    if(saved)return saved;
+  }catch(e){}
+  try{
+    const legacy=sessionStorage.getItem(KAS_SESSION_STORAGE_KEY)||'';
+    if(legacy){
+      localStorage.setItem(KAS_SESSION_STORAGE_KEY,legacy);
+      sessionStorage.removeItem(KAS_SESSION_STORAGE_KEY);
+      return legacy;
+    }
+  }catch(e){}
+  return '';
+}
+function persistKasSessionToken(token){
+  kasSessionToken=String(token||'').trim();
+  try{
+    if(kasSessionToken)localStorage.setItem(KAS_SESSION_STORAGE_KEY,kasSessionToken);
+    else localStorage.removeItem(KAS_SESSION_STORAGE_KEY);
+  }catch(e){}
+  try{sessionStorage.removeItem(KAS_SESSION_STORAGE_KEY);}catch(e){}
+}
+kasSessionToken=readSavedKasSessionToken();
 
 // === SERVER PUSAT SUPABASE SOURCE ===
 // Kas Pribadi tetap menyimpan data finance di Supabase pribadi di atas,
@@ -15,7 +39,9 @@ const EMERGENCY_FUND_TABLE='emergency_fund_entries';
 const GOLD_PURCHASES_TABLE='gold_purchases';
 const ROCKY_STAFF_NOTIFY_WORKER_BASE_URL='https://ulxirpihvpgcgmkontnp.supabase.co/functions/v1/rocky-notif';
 const ROCKY_STAFF_NOTIFY_CASH_DRAWER_URL=ROCKY_STAFF_NOTIFY_WORKER_BASE_URL+'/notify-cash-drawer-status';
-const ROCKY_KAS_VERIFY_PIN_URL=ROCKY_STAFF_NOTIFY_WORKER_BASE_URL+'/auth-kas-verify';
+const KAS_PIN_FUNCTION_BASE_URL='https://myxrvipyodadnldtomzs.supabase.co/functions/v1/clever-responder';
+const ROCKY_KAS_VERIFY_PIN_URL=KAS_PIN_FUNCTION_BASE_URL+'/auth-kas-verify';
+const ROCKY_KAS_CHECK_SESSION_URL=KAS_PIN_FUNCTION_BASE_URL+'/auth-kas-check';
 
 let supabaseClient=null,transactions=[],zakatHistory=[],emergencyFundHistory=[],goldPurchases=[],expenseCategories=[],cashDrawerAudits=[],receivables=[],currentFilter='today',currentFinanceReportFilter='month',pendingAction=null,currentPage='home';
 let autoDebitSettings={enabled:false,amount:0,last_run_date:null};
@@ -3361,8 +3387,7 @@ $('btnConfirmAction').addEventListener('click',async()=>{
     });
     const data=await res.json().catch(()=>null);
     if(res.ok&&data?.ok&&data?.sessionToken){
-      kasSessionToken=String(data.sessionToken);
-      try{sessionStorage.setItem('rocky_kas_session_token_v1',kasSessionToken);}catch(e){}
+      persistKasSessionToken(data.sessionToken);
       const a=pendingAction;
       closePasswordModal();
       if(a)a();
@@ -5897,10 +5922,6 @@ async function notifyCashDrawerStatus(audit){
     body:JSON.stringify(body)
   });
   const data=await res.json().catch(()=>({ok:false,status:res.status}));
-  if(res.status===401){
-    kasSessionToken='';
-    try{sessionStorage.removeItem('rocky_kas_session_token_v1');}catch(e){}
-  }
   if(!res.ok||data.ok===false)throw new Error(data.error||data.message||`HTTP ${res.status}`);
   return data;
 }
@@ -7099,25 +7120,52 @@ applyFontMode();
 
 
 /* ===== PIN LOGIN GATE =====
-   Aplikasi dikunci di layar PIN sebelum data Supabase dimuat.
-   PIN diverifikasi server lewat endpoint yang sama dengan PIN hapus/restore
+   Aplikasi dikunci di layar PIN saat pertama kali dibuka di perangkat ini.
+   PIN diverifikasi server lewat Edge Function clever-responder
    (ROCKY_KAS_VERIFY_PIN_URL); PIN mentah tidak disimpan di mana pun.
-   Token sesi disimpan di sessionStorage: tab ditutup = terkunci lagi. */
+   Token sesi disimpan di localStorage supaya cukup login 1x di awal,
+   sementara aksi hapus / restore tetap meminta PIN via openPasswordModal. */
 let kasAppStarted=false,kasPinLoginBusy=false,kasPinFailCount=0,kasPinLockUntil=0;
-function kasTokenLooksValid(){
-  if(!kasSessionToken)return false;
+function decodeKasTokenPayload(token){
   try{
-    const parts=String(kasSessionToken).split('.');
-    if(parts.length===3){
-      const payload=JSON.parse(atob(parts[1].replace(/-/g,'+').replace(/_/g,'/')));
-      if(payload&&payload.exp&&Number(payload.exp)*1000<=Date.now()){
-        kasSessionToken='';
-        try{sessionStorage.removeItem('rocky_kas_session_token_v1');}catch(e){}
-        return false;
-      }
+    const parts=String(token||'').trim().split('.');
+    const b64Part=parts.length===2?parts[0]:(parts.length===3?parts[1]:'');
+    if(!b64Part)return null;
+    const norm=b64Part.replace(/-/g,'+').replace(/_/g,'/');
+    const pad='='.repeat((4-(norm.length%4))%4);
+    return JSON.parse(atob(norm+pad));
+  }catch(e){
+    return null;
+  }
+}
+function kasTokenLooksValid(){
+  if(!kasSessionToken)kasSessionToken=readSavedKasSessionToken();
+  if(!kasSessionToken)return false;
+  const payload=decodeKasTokenPayload(kasSessionToken);
+  if(!payload||!payload.pv){
+    persistKasSessionToken('');
+    return false;
+  }
+  if(payload.exp&&Number(payload.exp)*1000<=Date.now()){
+    persistKasSessionToken('');
+    return false;
+  }
+  return true;
+}
+async function verifyKasSessionInBackground(){
+  if(!kasSessionToken||!ROCKY_KAS_CHECK_SESSION_URL)return;
+  if(typeof navigator!=='undefined'&&navigator.onLine===false)return;
+  try{
+    const res=await fetch(ROCKY_KAS_CHECK_SESSION_URL,{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+kasSessionToken},
+      body:JSON.stringify({sessionToken:kasSessionToken})
+    });
+    if(res.status===401){
+      persistKasSessionToken('');
+      showKasPinLock('Sesi berakhir atau PIN berubah di Supabase. Masukkan PIN kembali.');
     }
   }catch(e){}
-  return true;
 }
 function showKasPinLock(message){
   document.body.classList.add('kas-locked');
@@ -7137,8 +7185,7 @@ function hideKasPinLock(){
   if(input)input.value='';
 }
 function lockKasApp(){
-  kasSessionToken='';
-  try{sessionStorage.removeItem('rocky_kas_session_token_v1');}catch(e){}
+  persistKasSessionToken('');
   showKasPinLock('');
 }
 async function submitKasPinLogin(){
@@ -7161,8 +7208,7 @@ async function submitKasPinLogin(){
     });
     const data=await res.json().catch(()=>null);
     if(res.ok&&data&&data.ok&&data.sessionToken){
-      kasSessionToken=String(data.sessionToken);
-      try{sessionStorage.setItem('rocky_kas_session_token_v1',kasSessionToken);}catch(e){}
+      persistKasSessionToken(data.sessionToken);
       kasPinFailCount=0;kasPinLockUntil=0;
       hideKasPinLock();
       if(!kasAppStarted){kasAppStarted=true;initApp();}
@@ -7193,6 +7239,7 @@ function startKasPinGate(){
     hideKasPinLock();
     kasAppStarted=true;
     initApp();
+    verifyKasSessionInBackground();
   }else{
     showKasPinLock('');
   }
