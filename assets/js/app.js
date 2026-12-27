@@ -353,8 +353,41 @@ function renderCategorySelects(selectedId){
     }
   }
   if(typeof renderEditTxCategorySelect==='function')renderEditTxCategorySelect(selectedId);
+  if(typeof updateExpenseFundingHint==='function')updateExpenseFundingHint();
 }
-function resetCategoryForm(){const id=$('categoryEditId'),inp=$('categoryNameInput'),btn=$('btnSaveCategory');if(id)id.value='';if(inp){inp.value='';inp.focus()}if(btn)btn.innerText='Simpan Kategori'}
+function isProtectedMergeSourceCategory(name){
+  const lower=String(name||'').trim().toLowerCase();
+  return [
+    DEFAULT_CATEGORY_NAME,
+    OPS_CATEGORY_NAME,
+    ZAKAT_CATEGORY_NAME,
+    EMERGENCY_CATEGORY_NAME,
+    GOLD_CATEGORY_NAME,
+    CASH_DRAWER_MINUS_CATEGORY_NAME,
+    CASH_DRAWER_PLUS_CATEGORY_NAME,
+    AUTO_DEBIT_CATEGORY_NAME,
+    SALARY_CATEGORY_NAME
+  ].some(x=>String(x||'').toLowerCase()===lower);
+}
+function getCategoryMergeTargets(excludeId){
+  sortExpenseCategories();
+  const blocked=new Set([
+    ZAKAT_CATEGORY_NAME.toLowerCase(),
+    EMERGENCY_CATEGORY_NAME.toLowerCase(),
+    GOLD_CATEGORY_NAME.toLowerCase(),
+    CASH_DRAWER_MINUS_CATEGORY_NAME.toLowerCase(),
+    CASH_DRAWER_PLUS_CATEGORY_NAME.toLowerCase()
+  ]);
+  return (expenseCategories||[]).filter(c=>String(c.id)!==String(excludeId)&&!blocked.has(String(c.name||'').trim().toLowerCase()));
+}
+function resetCategoryForm(){
+  const id=$('categoryEditId'),inp=$('categoryNameInput'),btn=$('btnSaveCategory'),wrap=$('categoryMergeWrap'),sel=$('categoryMergeTarget');
+  if(id)id.value='';
+  if(inp){inp.value='';inp.focus()}
+  if(btn)btn.innerText='Simpan Kategori';
+  if(wrap)wrap.classList.add('hidden');
+  if(sel)sel.innerHTML='';
+}
 function renderCategoryModal(){
   renderCategorySelects();
   const list=$('categoryList');if(!list)return;
@@ -373,18 +406,112 @@ function openCategoryModal(){
   modal.classList.remove('hidden');
   modal.style.zIndex='5000';
   modal.scrollTop=0;
+  resetCategoryForm();
   renderCategoryModal();
   setTimeout(()=>{const inp=$('categoryNameInput');if(inp){inp.scrollIntoView({block:'center',behavior:'smooth'});inp.focus();}},120);
 }
 function closeCategoryModal(){$('categoryModal').classList.add('hidden');document.body.classList.remove('category-modal-open');resetCategoryForm();renderCategorySelects();}
-function editCategory(id){const c=getCategoryById(id);if(!c)return;$('categoryEditId').value=c.id;$('categoryNameInput').value=c.name;$('btnSaveCategory').innerText='Simpan Edit';$('categoryNameInput').focus()}
+function editCategory(id){
+  const c=getCategoryById(id);if(!c)return;
+  $('categoryEditId').value=c.id;
+  $('categoryNameInput').value=c.name;
+  $('btnSaveCategory').innerText='Simpan Edit';
+  const wrap=$('categoryMergeWrap'),sel=$('categoryMergeTarget');
+  if(wrap&&sel){
+    const targets=getCategoryMergeTargets(c.id);
+    if(!isProtectedMergeSourceCategory(c.name)&&targets.length){
+      sel.innerHTML=targets.map(t=>`<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('');
+      const looksOps=/oprasional|operasional/i.test(String(c.name||''));
+      const opsTarget=looksOps?targets.find(t=>String(t.name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase()):null;
+      if(opsTarget)sel.value=String(opsTarget.id);
+      wrap.classList.remove('hidden');
+    }else{
+      sel.innerHTML='';
+      wrap.classList.add('hidden');
+    }
+  }
+  $('categoryNameInput').focus();
+}
+async function mergeCategoryInto(sourceId,targetId){
+  if(!supabaseClient){showToast('Supabase belum aktif');return false;}
+  const source=getCategoryById(sourceId);
+  const target=getCategoryById(targetId);
+  if(!source||!target){showToast('Kategori asal/tujuan tidak ditemukan');return false;}
+  if(String(source.id)===String(target.id)){showToast('Pilih kategori tujuan yang berbeda');return false;}
+  if(isProtectedMergeSourceCategory(source.name)){
+    showToast(`Kategori sistem "${source.name}" tidak bisa digabung/dihapus`);
+    return false;
+  }
+  const srcId=Number(source.id),srcLower=String(source.name||'').trim().toLowerCase();
+  const tgtId=Number(target.id),tgtName=target.name;
+  const matchingRows=(transactions||[]).filter(t=>{
+    if(!t||t.type!=='expense'||isCashOut(t))return false;
+    if(Number(t.category_id)===srcId)return true;
+    const rowCat=String(t.category_name||'').trim().toLowerCase();
+    return (!t.category_id||!getCategoryById(t.category_id))&&rowCat&&rowCat===srcLower;
+  });
+  const extraIds=matchingRows.filter(t=>Number(t.category_id)!==srcId).map(t=>Number(t.id)).filter(Boolean);
+  try{
+    const {error:updErr}=await supabaseClient
+      .from('transactions')
+      .update({category_id:tgtId,category_name:tgtName})
+      .eq('owner_id',OWNER_ID)
+      .eq('category_id',srcId);
+    if(updErr)throw updErr;
+    for(let i=0;i<extraIds.length;i+=80){
+      const chunk=extraIds.slice(i,i+80);
+      const {error:extraErr}=await supabaseClient
+        .from('transactions')
+        .update({category_id:tgtId,category_name:tgtName})
+        .eq('owner_id',OWNER_ID)
+        .in('id',chunk);
+      if(extraErr)throw extraErr;
+    }
+    const {error:delErr}=await supabaseClient
+      .from('expense_categories')
+      .delete()
+      .eq('owner_id',OWNER_ID)
+      .eq('id',srcId);
+    if(delErr)throw delErr;
+    await Promise.all([loadExpenseCategories(),loadTransactions()]);
+    resetCategoryForm();
+    renderCategoryModal();
+    renderCategorySelects(tgtId);
+    render();
+    if(typeof renderCashFisik==='function')renderCashFisik();
+    if(currentPage==='laporan')renderFinanceReport();
+    showToast(`Kategori "${source.name}" digabung ke "${tgtName}" (${matchingRows.length} transaksi)`,5000);
+    return true;
+  }catch(e){
+    showToast('Gagal gabung kategori: '+(e.message||e));
+    return false;
+  }
+}
+async function mergeCategoryFromModal(){
+  const editId=$('categoryEditId')?$('categoryEditId').value:'';
+  const targetId=$('categoryMergeTarget')?$('categoryMergeTarget').value:'';
+  const source=getCategoryById(editId),target=getCategoryById(targetId);
+  if(!source){showToast('Pilih Edit pada kategori yang ingin digabung dulu');return;}
+  if(!target){showToast('Pilih kategori tujuan dulu');return;}
+  if(!confirm(`Gabungkan semua transaksi dari "${source.name}" ke "${target.name}"?\nStatus potong laci / kas pribadi masing-masing transaksi tetap dipertahankan, lalu kategori "${source.name}" dihapus.`))return;
+  await mergeCategoryInto(source.id,target.id);
+}
 async function saveCategoryFromModal(){
   const input=$('categoryNameInput');
   if(!input){showToast('Kolom nama kategori belum tampil, buka ulang modal kategori');return;}
   const name=String(input.value||'').trim();if(!name){showToast('Nama kategori wajib diisi');input.focus();return;}
   const editId=$('categoryEditId')?$('categoryEditId').value:'';
   const duplicate=(expenseCategories||[]).find(c=>String(c.name).toLowerCase()===name.toLowerCase()&&String(c.id)!==String(editId));
-  if(duplicate){showToast('Kategori sudah ada');return;}
+  if(duplicate){
+    const old=editId?getCategoryById(editId):null;
+    if(old&&!isProtectedMergeSourceCategory(old.name)){
+      if(confirm(`Kategori "${duplicate.name}" sudah ada.\nGabungkan semua transaksi dari "${old.name}" ke "${duplicate.name}" lalu hapus "${old.name}"?`)){
+        await mergeCategoryInto(old.id,duplicate.id);
+      }
+      return;
+    }
+    showToast('Kategori sudah ada');return;
+  }
   let newlyCreatedId=null;
   try{
     if(editId){
@@ -423,6 +550,7 @@ function getExpenseCategoryName(t={}){
   if(isEmergencyFundTx(t))return EMERGENCY_CATEGORY_NAME;
   const byId=getCategoryById(t.category_id);if(byId)return byId.name;
   const stored=String(t.category_name||'').trim();if(stored)return stored;
+  if(isOpsExpense(t))return OPS_CATEGORY_NAME;
   return DEFAULT_CATEGORY_NAME;
 }
 function getExpenseCategoryChip(t={}){
@@ -3277,6 +3405,10 @@ async function addTransaction(){
         showToast('Agar tidak double, gunakan tombol "Nabung" di kartu Dana Darurat (bisa cicil) atau "Riwayat / Pakai" untuk tambahan.',6500);
         return;
       }
+      if(fundingSource==='laci'&&catNameLower===OPS_CATEGORY_NAME.toLowerCase()){
+        showToast('Pengeluaran Operasional Toko dari Kas Pribadi TIDAK memotong uang laci. Pilih "Kas / Operasional" di Kas Pribadi, atau catat dari aplikasi Staff jika pakai uang laci.',6500);
+        return;
+      }
     }
     if(fundingSource==='emergency_fund'){
       if(!emergencyFundTableReady){await loadEmergencyFundHistory().catch(()=>{});}
@@ -3327,8 +3459,7 @@ async function addTransaction(){
     let finalDesc=desc;
     if(type==='expense'&&fundingSource==='laci'){
       const cleanDesc=stripExpenseSourcePrefixes(desc)||(categoryPayload.category_name||'Pengeluaran');
-      const isOpsCat=String(categoryPayload.category_name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase();
-      finalDesc=(isOpsCat?OPS_PREFIX:LACI_FUNDED_PREFIX)+cleanDesc;
+      finalDesc=LACI_FUNDED_PREFIX+cleanDesc;
     }
     await saveTransaction({id:Date.now(),date:dateVal,description:finalDesc,amount,type,...categoryPayload});
     await loadTransactions();
@@ -3336,7 +3467,10 @@ async function addTransaction(){
     $('description').value='';$('amount').value='';$('liveAmountPreview').innerText='';$('inputDate').value=getLocalDateString();
     if($('expenseFundingSource'))$('expenseFundingSource').value='main';
     const adv=$('transactionAdvanced');if(adv)adv.open=false;
-    renderCategorySelects();closeTransactionModal();showToast(fundingSource==='laci'?'Transaksi Cash Laci tersimpan':'Transaksi tersimpan');goPage('home');
+    renderCategorySelects();closeTransactionModal();
+    const isOpsNonLaci=type==='expense'&&fundingSource==='main'&&String(categoryPayload.category_name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase();
+    showToast(fundingSource==='laci'?'Transaksi Cash Laci tersimpan':(isOpsNonLaci?'Operasional Toko tersimpan (Kas Pribadi · tidak potong laci)':'Transaksi tersimpan'));
+    goPage('home');
   }catch(e){showToast('Gagal simpan: '+e.message)}
 }
 function onHistoryRangeChange(){resetHistoryPaging();$('filterStartDate').value=$('filterStartDateHistory').value;$('filterEndDate').value=$('filterEndDateHistory').value;render();}
@@ -3474,15 +3608,25 @@ function formatRupiah(n){return new Intl.NumberFormat('id-ID',{style:'currency',
 function updateExpenseFundingHint(){
   const sel=$('expenseFundingSource'),hint=$('expenseFundingHint');
   if(!sel||!hint)return;
+  const catEl=$('expenseCategorySelect');
+  const cat=catEl?getCategoryById(catEl.value):null;
+  const isOpsCat=!!(cat&&String(cat.name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase());
   if(sel.value==='emergency_fund'){
     hint.style.color='var(--blue)';
     hint.innerText=`Saldo Dana Darurat: ${formatRupiah(getEmergencyFundTotalSavedAll())} · Muncul di Riwayat, TIDAK memotong Kas/Laba.`;
   }else if(sel.value==='laci'){
-    hint.style.color='#6d28d9';
-    hint.innerText='Pakai Cash Laci Toko · Masuk kategori pilihan, memotong Cash Fisik & Setoran Kasir, TIDAK masuk Ops Toko.';
+    if(isOpsCat){
+      hint.style.color='var(--red)';
+      hint.innerText='Operasional Toko dari Kas Pribadi tidak memotong uang laci. Pilih "Kas / Operasional" (potong laci khusus dari Staff).';
+    }else{
+      hint.style.color='#6d28d9';
+      hint.innerText='Pakai Cash Laci Toko · Masuk kategori pilihan, memotong Cash Fisik & Setoran Kasir, TIDAK masuk Ops Toko.';
+    }
   }else{
     hint.style.color='var(--ink2)';
-    hint.innerText='Memotong Kas Utama / Saldo Bersih & Laba periode (tidak memotong Laci Toko).';
+    hint.innerText=isOpsCat
+      ?'Operasional Toko dari Kas Pribadi masuk kategori Operasional Toko & potong Saldo Bersih, TIDAK memotong Uang Laci / Setoran Kasir.'
+      :'Memotong Kas Utama / Saldo Bersih & Laba periode (tidak memotong Laci Toko).';
   }
 }
 function updatePlaceholder(){
@@ -4920,6 +5064,7 @@ function deleteDebtWithPin(id){
 // =====================================================
 const OPS_PREFIX='[OPS] ';
 function isOpsExpense(t){return !!(t&&t.type==='expense'&&!isEmergencyFundedTx(t)&&!isLaciFundedTx(t)&&String(t.description||'').startsWith(OPS_PREFIX))}
+function isKasPribadiOpsExpense(t){return !!(t&&t.type==='expense'&&!isCashOut(t)&&!isEmergencyFundedTx(t)&&!isLaciFundedTx(t)&&!isOpsExpense(t)&&String(getExpenseCategoryName(t)||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase())}
 function handleOpsAmountPreview(input){$('opsAmountPreview').innerText=input.value?formatRupiah(getActualAmount(input.value)):''}
 function openOpsModal(){
   $('opsDesc').value='';$('opsAmount').value='';$('opsAmountPreview').innerText='';
@@ -4930,13 +5075,30 @@ function openOpsModal(){
 function closeOpsModal(){$('opsModal').classList.add('hidden')}
 function renderOpsTodayList(){
   const today=getLocalDateString();
-  const rows=(transactions||[]).filter(t=>isOpsExpense(t)&&t.date===today);
-  rows.sort((a,b)=>b.id-a.id);
-  const total=rows.reduce((s,t)=>s+Number(t.amount||0),0);
-  const te=$('opsTodayTotal');if(te)te.innerText=formatRupiah(total);
+  const staffRows=(transactions||[]).filter(t=>isOpsExpense(t)&&t.date===today);
+  const kasRows=(transactions||[]).filter(t=>isKasPribadiOpsExpense(t)&&t.date===today);
+  const rows=[...staffRows,...kasRows].sort((a,b)=>Number(b.id||0)-Number(a.id||0));
+  const staffTotal=staffRows.reduce((s,t)=>s+Number(t.amount||0),0);
+  const kasTotal=kasRows.reduce((s,t)=>s+Number(t.amount||0),0);
+  const te=$('opsTodayTotal');if(te)te.innerText=formatRupiah(staffTotal);
+  const subEl=$('opsTodaySubNote');
+  if(subEl){
+    subEl.innerText=kasTotal>0
+      ?`Potong Laci (Staff): ${formatRupiah(staffTotal)} · Kas Pribadi (Non-laci): ${formatRupiah(kasTotal)}`
+      :'Potong Cash Fisik (hanya dari aplikasi Staff)';
+  }
   const list=$('opsTodayList');if(!list)return;
   if(!rows.length){list.innerHTML='<div class="empty">Belum ada operasional hari ini</div>';return;}
-  list.innerHTML=rows.map(t=>`<div class="ops-list-item"><div style="min-width:0;flex:1"><b style="font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(String(t.description||'').replace(OPS_PREFIX,''))}</b><small style="color:var(--muted)">${t.date}</small></div><b class="num red" style="font-size:13px;white-space:nowrap">-${formatRupiah(t.amount).replace('Rp','')}</b><div class="ops-item-actions"><button type="button" class="mini-btn ops-move-btn" onclick="openEditExpenseMetaModal(${Number(t.id)},{fromOpsModal:true})" title="Pindah ke kategori lain (tetap potong laci)">Pindah</button><button class="x" onclick="deleteOpsWithPin(${t.id})">×</button></div></div>`).join('');
+  list.innerHTML=rows.map(t=>{
+    const fromStaff=isOpsExpense(t);
+    const cleanDesc=stripExpenseSourcePrefixes(cleanFirebaseDesc(t.description||OPS_CATEGORY_NAME))||OPS_CATEGORY_NAME;
+    const badge=fromStaff
+      ?'<span class="category-chip redchip" style="margin-top:3px">Staff · Potong Laci</span>'
+      :'<span class="category-chip" style="margin-top:3px;background:#eef2ff;color:#4338ca;border-color:#c7d2fe">Kas Pribadi · Non-laci</span>';
+    const btnLabel=fromStaff?'Pindah':'Ubah';
+    const btnTitle=fromStaff?'Pindah ke kategori lain (tetap potong laci)':'Ubah kategori / deskripsi';
+    return `<div class="ops-list-item"><div style="min-width:0;flex:1"><b style="font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(cleanDesc)}</b><small style="color:var(--muted)">${t.date}</small><div>${badge}</div></div><b class="num red" style="font-size:13px;white-space:nowrap">-${formatRupiah(t.amount).replace('Rp','')}</b><div class="ops-item-actions"><button type="button" class="mini-btn ops-move-btn" onclick="openEditExpenseMetaModal(${Number(t.id)},{fromOpsModal:true})" title="${btnTitle}">${btnLabel}</button><button class="x" onclick="deleteOpsWithPin(${t.id})">×</button></div></div>`;
+  }).join('');
 }
 function deleteOpsWithPin(id){
   closeOpsModal();
@@ -4953,26 +5115,40 @@ function deleteOpsWithPin(id){
   },200);
 }
 async function addOpsExpense(){
-  const desc=$('opsDesc').value.trim();
+  const rawDesc=$('opsDesc').value.trim();
   const amount=getActualAmount($('opsAmount').value);
-  if(!desc){showToast('Isi deskripsi operasional');return}
+  if(!rawDesc){showToast('Isi deskripsi operasional');return}
   if(!amount||amount<=0){showToast('Nominal tidak valid');return}
+  const cleanDesc=stripExpenseSourcePrefixes(rawDesc)||OPS_CATEGORY_NAME;
   const today=getLocalDateString();
   try{
-    const cat=getCategoryByName(OPS_CATEGORY_NAME)||getDefaultExpenseCategory();
-    await saveTransaction({id:Date.now(),date:today,description:OPS_PREFIX+desc,amount,type:'expense',category_id:cat?Number(cat.id):null,category_name:cat?cat.name:OPS_CATEGORY_NAME});
+    let cat=getCategoryByName(OPS_CATEGORY_NAME);
+    if(!cat&&supabaseClient){
+      try{cat=await insertExpenseCategory(OPS_CATEGORY_NAME,2);await loadExpenseCategories();}catch(_){}
+    }
+    await saveTransaction({
+      id:Date.now(),
+      date:today,
+      description:cleanDesc,
+      amount,
+      type:'expense',
+      category_id:cat?Number(cat.id):null,
+      category_name:cat?cat.name:OPS_CATEGORY_NAME
+    });
     await loadTransactions();
     render();renderCashFisik();
+    if(currentPage==='laporan')renderFinanceReport();
     renderOpsTodayList();
     $('opsDesc').value='';$('opsAmount').value='';$('opsAmountPreview').innerText='';
-    showToast('Operasional toko tersimpan');
+    showToast('Operasional toko tersimpan (Kas Pribadi · tidak potong laci)');
   }catch(e){showToast('Gagal simpan: '+e.message)}
 }
 
 // =====================================================
 // PINDAH KATEGORI & SUMBER DANA PENGELUARAN
-// Memungkinkan [OPS] dipindah ke kategori pribadi (Kebutuhan Rumah, Pribadi, dll)
+// Memungkinkan [OPS] dari Staff dipindah ke kategori pribadi (Kebutuhan Rumah, Pribadi, dll)
 // dengan tetap memakai sumber dana Cash Laci Toko ([SUMBER:LACI]).
+// Operasional yang dicatat di Kas Pribadi selalu non-laci (main).
 // =====================================================
 let editingExpenseMetaState=null;
 function getEditableCategoriesForMove(sourceMode){
@@ -4985,7 +5161,7 @@ function getEditableCategoriesForMove(sourceMode){
     CASH_DRAWER_PLUS_CATEGORY_NAME.toLowerCase()
   ]);
   const list=(expenseCategories||[]).filter(c=>!blocked.has(String(c.name||'').trim().toLowerCase()));
-  if(sourceMode==='ops')return list;
+  if(sourceMode==='ops'||sourceMode==='main')return list;
   const nonOps=list.filter(c=>String(c.name||'').trim().toLowerCase()!==OPS_CATEGORY_NAME.toLowerCase());
   return nonOps.length?nonOps:list;
 }
@@ -5002,10 +5178,25 @@ function pickDefaultPersonalCategory(cats){
   });
   return custom||list.find(c=>String(c.name||'').trim().toLowerCase()===DEFAULT_CATEGORY_NAME.toLowerCase())||list[0]||null;
 }
+function renderEditTxSourceOptions(allowOps){
+  const srcEl=$('editTxSource');
+  if(!srcEl)return;
+  const opts=allowOps
+    ?[
+        '<option value="laci">Cash Laci Toko (Potong Setoran Kasir, Bukan Ops Toko)</option>',
+        '<option value="ops">Operasional Toko [OPS] dari Staff (Potong Setoran Kasir &amp; Masuk Ops)</option>',
+        '<option value="main">Kas Umum / Pribadi (Tidak Potong Laci Toko)</option>'
+      ]
+    :[
+        '<option value="main">Kas Umum / Pribadi (Tidak Potong Laci Toko)</option>',
+        '<option value="laci">Cash Laci Toko (Potong Setoran Kasir, Bukan Ops Toko)</option>'
+      ];
+  srcEl.innerHTML=opts.join('');
+}
 function renderEditTxCategorySelect(selectedId){
   const sel=$('editTxCategory');
   if(!sel)return;
-  const src=$('editTxSource')?$('editTxSource').value:'laci';
+  const src=$('editTxSource')?$('editTxSource').value:'main';
   const cats=getEditableCategoriesForMove(src);
   if(!cats.length){sel.innerHTML='<option value="">Belum ada kategori</option>';return;}
   const current=selectedId!==undefined&&selectedId!==null&&selectedId!==''?String(selectedId):String(sel.value||'');
@@ -5025,7 +5216,7 @@ function renderEditTxCategorySelect(selectedId){
 function updateEditExpenseSourceUi(){
   const srcEl=$('editTxSource'),hintEl=$('editTxSourceHint'),catWrap=$('editTxCategoryWrap');
   if(!srcEl)return;
-  const src=srcEl.value||'laci';
+  const src=srcEl.value||'main';
   if(catWrap)catWrap.classList.toggle('hidden',src==='ops');
   if(hintEl){
     if(src==='laci'){
@@ -5033,10 +5224,10 @@ function updateEditExpenseSourceUi(){
       hintEl.innerText='Tetap memotong Cash Fisik & Setoran Kasir di Admin/Staff, tapi di Kas Pribadi masuk kategori pilihan (bukan Ops Toko).';
     }else if(src==='ops'){
       hintEl.style.color='var(--orange)';
-      hintEl.innerText='Masuk sebagai Operasional Toko [OPS] dan memotong Cash Fisik & Setoran Kasir.';
+      hintEl.innerText='Tetap sebagai Operasional Toko [OPS] dari Staff dan memotong Cash Fisik & Setoran Kasir.';
     }else{
       hintEl.style.color='var(--ink2)';
-      hintEl.innerText='Hanya memotong Kas Utama / Saldo Bersih Kas Pribadi, TIDAK memotong laci & setoran kasir.';
+      hintEl.innerText='Hanya memotong Kas Utama / Saldo Bersih Kas Pribadi, TIDAK memotong laci & setoran kasir (termasuk Operasional Toko non-laci).';
     }
   }
 }
@@ -5051,13 +5242,14 @@ function openEditExpenseMetaModal(id,opts={}){
   if(!canEditExpenseMeta(t)){showToast('Transaksi sistem ini tidak dapat dipindah kategorinya');return;}
   const fromOpsModal=!!opts.fromOpsModal;
   if(fromOpsModal)closeOpsModal();
-  editingExpenseMetaState={id:Number(t.id),fromOpsModal};
   const wasOps=isOpsExpense(t);
   const wasLaci=isLaciFundedTx(t);
+  editingExpenseMetaState={id:Number(t.id),fromOpsModal,wasOps};
   const titleEl=$('editTxModalTitle'),infoEl=$('editTxMetaInfo'),descEl=$('editTxDesc'),srcEl=$('editTxSource');
   if(titleEl)titleEl.innerText=wasOps?'Pindah Kategori Operasional':'Ubah Kategori & Sumber Dana';
   if(infoEl)infoEl.innerText=`${t.date} · ${formatRupiah(t.amount)}`;
   if(descEl)descEl.value=stripExpenseSourcePrefixes(cleanFirebaseDesc(t.description));
+  renderEditTxSourceOptions(wasOps);
   if(srcEl)srcEl.value=(wasOps||wasLaci)?'laci':'main';
   let initialCatId=t.category_id||'';
   if(!initialCatId&&t.category_name){
@@ -5065,7 +5257,8 @@ function openEditExpenseMetaModal(id,opts={}){
     if(byName)initialCatId=byName.id;
   }
   const initialCat=getCategoryById(initialCatId);
-  if(wasOps||(initialCat&&String(initialCat.name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase())){
+  const initialIsOps=!!(initialCat&&String(initialCat.name||'').trim().toLowerCase()===OPS_CATEGORY_NAME.toLowerCase());
+  if(wasOps||(wasLaci&&initialIsOps)){
     const defPersonal=pickDefaultPersonalCategory(getEditableCategoriesForMove('laci'));
     initialCatId=defPersonal?defPersonal.id:'';
   }
@@ -5088,11 +5281,17 @@ async function saveEditExpenseMeta(){
   const tx=(transactions||[]).find(x=>Number(x.id)===Number(editingExpenseMetaState.id));
   if(!tx){showToast('Transaksi tidak ditemukan');closeEditExpenseMetaModal({reopenOps:false});return;}
   if(!supabaseClient){showToast('Supabase belum aktif');return;}
-  const src=$('editTxSource')?$('editTxSource').value:'laci';
+  const wasOps=isOpsExpense(tx);
+  const src=$('editTxSource')?$('editTxSource').value:'main';
+  if(src==='ops'&&!wasOps){
+    showToast('Transaksi Kas Pribadi tidak bisa dijadikan [OPS] potong laci (hanya dari aplikasi Staff).',5000);
+    return;
+  }
   const rawDesc=stripExpenseSourcePrefixes($('editTxDesc')?$('editTxDesc').value:'');
   let nextDesc='',nextCatId=null,nextCatName='';
   if(src==='ops'){
-    const opsCat=getCategoryByName(OPS_CATEGORY_NAME)||getDefaultExpenseCategory();
+    let opsCat=getCategoryByName(OPS_CATEGORY_NAME);
+    if(!opsCat){try{opsCat=await insertExpenseCategory(OPS_CATEGORY_NAME,2);await loadExpenseCategories();}catch(_){}}
     const clean=rawDesc||OPS_CATEGORY_NAME;
     nextDesc=OPS_PREFIX+clean;
     nextCatId=opsCat?Number(opsCat.id):null;
@@ -5106,12 +5305,12 @@ async function saveEditExpenseMeta(){
       showToast('Kategori Zakat / Dana Darurat tidak bisa dipilih di sini');
       return;
     }
-    const clean=rawDesc||cat.name||'Pengeluaran';
-    if(src==='laci'){
-      nextDesc=(catLower===OPS_CATEGORY_NAME.toLowerCase()?OPS_PREFIX:LACI_FUNDED_PREFIX)+clean;
-    }else{
-      nextDesc=clean;
+    if(src==='laci'&&catLower===OPS_CATEGORY_NAME.toLowerCase()){
+      showToast('Operasional Toko dari Kas Pribadi tidak memotong uang laci. Pilih sumber "Kas Umum / Pribadi".',5500);
+      return;
     }
+    const clean=rawDesc||cat.name||'Pengeluaran';
+    nextDesc=src==='laci'?(LACI_FUNDED_PREFIX+clean):clean;
     nextCatId=Number(cat.id);
     nextCatName=cat.name;
   }
@@ -5132,7 +5331,7 @@ async function saveEditExpenseMeta(){
     closeEditExpenseMetaModal();
     if(src==='laci')showToast(`Dipindah ke ${nextCatName} (Cash Laci Toko)`);
     else if(src==='ops')showToast('Disimpan sebagai Operasional Toko [OPS]');
-    else showToast(`Dipindah ke ${nextCatName} (Kas Utama)`);
+    else showToast(`Dipindah ke ${nextCatName} (Kas Umum · tidak potong laci)`);
   }catch(e){
     showToast('Gagal update: '+(e.message||e));
   }finally{

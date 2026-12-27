@@ -343,7 +343,15 @@
           <button class="btn secondary" onclick="resetCategoryForm()" type="button">Reset</button>
           <button id="btnSaveCategory" class="btn" onclick="saveCategoryFromModal()" type="button">Simpan Kategori</button>
         </div>
-        <div class="small" style="margin-top:8px;color:var(--green);font-weight:700">Setelah disimpan, kategori langsung muncul di pilihan pengeluaran.</div>
+        <div id="categoryMergeWrap" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)">
+          <label for="categoryMergeTarget" style="display:block;font-size:12px;font-weight:700;margin-bottom:6px">Gabungkan Semua Transaksi ke Kategori Lain</label>
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center">
+            <select id="categoryMergeTarget" style="min-width:0"></select>
+            <button id="btnMergeCategory" class="btn secondary" style="width:auto;min-width:105px" onclick="mergeCategoryFromModal()" type="button">Gabungkan</button>
+          </div>
+          <div class="small" style="margin-top:6px;color:var(--muted)">Semua transaksi dipindah tanpa mengubah status laci/staff, lalu kategori lama dihapus.</div>
+        </div>
+        <div class="small" style="margin-top:8px;color:var(--green);font-weight:700">Setelah disimpan, kategori langsung muncul di pilihan pengeluaran (ubah nama ke kategori yang sudah ada atau pakai Gabungkan untuk menyatukan).</div>
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
@@ -504,7 +512,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
         <div>
           <h3>Pengeluaran Operasional</h3>
-          <small class="small" style="display:block;margin-top:2px">Mengurangi pendapatan hari ini · Masuk total pengeluaran</small>
+          <small class="small" style="display:block;margin-top:2px">Input di Kas Pribadi masuk Operasional Toko (TIDAK potong uang laci). Potong laci hanya dari aplikasi Staff.</small>
         </div>
         <button class="x" onclick="closeOpsModal()">×</button>
       </div>
@@ -517,8 +525,11 @@
         <button class="btn secondary" onclick="closeOpsModal()">Batal</button>
         <button class="btn" style="background:var(--orange)" onclick="addOpsExpense()">Simpan</button>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <b style="font-size:14.3px;font-weight:800">Operasional Hari Ini</b>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+        <div>
+          <b style="font-size:14.3px;font-weight:800">Operasional Hari Ini</b>
+          <div id="opsTodaySubNote" class="small" style="font-size:11px;color:var(--muted)">Potong Cash Fisik hanya dari Staff</div>
+        </div>
         <span id="opsTodayTotal" class="num" style="font-size:14.3px;color:var(--orange);font-weight:500">Rp 0</span>
       </div>
       <div id="opsTodayList" class="list" style="max-height:35vh;overflow-y:auto"></div>
@@ -877,7 +888,7 @@
         <summary>+ Detail lanjutan</summary>
         <div id="expenseCategoryField" class="field hidden">
           <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
-            <select id="expenseCategorySelect"></select>
+            <select id="expenseCategorySelect" onchange="updateExpenseFundingHint()"></select>
             <button class="mini-btn" style="min-width:80px" onclick="openCategoryModal()" type="button">+ Kategori</button>
           </div>
           <div class="small" style="margin-top:5px;color:var(--red);font-weight:700">Kalau tidak dipilih, sistem pakai kategori default.</div>
@@ -1566,6 +1577,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=laci-move-cat-20261226_01"></script>
+<script src="assets/js/app.js?v=laci-move-cat-20261226_02"></script>
 </body>
 </html>
