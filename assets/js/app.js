@@ -88,6 +88,11 @@ async function refreshApp(){if(kasRefreshBusy)return;kasRefreshBusy=true;showToa
 
 async function refreshKasApp(){
   if(kasRefreshBusy)return;
+  if(!kasInitCompleted){
+    if(!kasInitInFlight&&isKasAppUnlocked())await initApp();
+    return;
+  }
+  if(!supabaseClient)return;
   kasRefreshBusy=true;
   const btn=$('kasRefreshBtn'),st=$('statusText'),sb=$('statusBadge');
   const oldBtnText=btn?btn.textContent:'Refresh';
@@ -95,25 +100,18 @@ async function refreshKasApp(){
   if(st)st.innerText='Refresh...';
   if(sb){sb.style.background='#e0f2fe';sb.style.color='#0369a1';}
   try{
-    await loadTransactions();
-    try{await loadEmergencyFundHistory();}catch(e){console.warn('Refresh Dana Darurat gagal:',e)}
-    try{await loadGoldPurchases();}catch(e){console.warn('Refresh Tabungan Emas gagal:',e)}
-    await migrateLegacyEmergencyAndGoldFromTransactions();
-    try{await loadCashDrawerAudits();}catch(e){console.warn('Refresh audit cash fisik gagal:',e)}
-    try{await loadExpenseCategories();}catch(e){console.warn('Refresh kategori gagal:',e)}
-    try{await loadZakatHistory();}catch(e){console.warn('Refresh zakat gagal:',e)}
+    await runKasSync({
+      personal:true,
+      serverPusat:true,
+      digital:true,
+      selectedServerDate:currentPage==='firebase',
+      forceRender:true,
+      throwOnError:true
+    });
+    ensureKasRealtimeChannels(false);
     try{await refreshGoldPrice(false);}catch(e){console.warn('Refresh harga emas gagal:',e)}
     try{await refreshStockWatchlist(false);}catch(e){console.warn('Refresh saham IDX gagal:',e)}
-    if(firebaseDb){
-      await loadServerPusatDigitalTxs();
-      await refreshFirebaseRowsOnce(getLocalDateString(),'today');
-      if(currentPage==='firebase')await refreshFirebaseRowsOnce(firebaseUploadDate||getLocalDateString(),'selected');
-    }
-    render();
-    renderCashFisik();
-    renderFinanceReport();
-    if(st)st.innerText='Aman';
-    if(sb){sb.style.background='';sb.style.color='';}
+    lastMarketSyncAt=Date.now();
     showToast('Data kas direfresh');
   }catch(e){
     console.error(e);
@@ -123,6 +121,7 @@ async function refreshKasApp(){
   }finally{
     if(btn){btn.disabled=false;btn.classList.remove('is-loading');btn.textContent=oldBtnText||'Refresh';}
     kasRefreshBusy=false;
+    updateKasRealtimeBadge();
   }
 }
 
@@ -380,7 +379,15 @@ function getDefaultExpenseCategory(){return getCategoryByName(DEFAULT_CATEGORY_N
 async function loadExpenseCategories(){
   if(!supabaseClient)return [];
   const {data,error}=await supabaseClient.from('expense_categories').select('*').eq('owner_id',OWNER_ID).order('sort_order',{ascending:true}).order('name',{ascending:true});
-  if(error){expenseCategories=[];showToast('Tabel kategori belum ada. Jalankan SQL kategori dulu.');throw error}
+  if(error){
+    if(isMissingTableError(error)){
+      expenseCategories=[];
+      showToast('Tabel kategori belum ada. Jalankan SQL kategori dulu.');
+    }else if(!(expenseCategories&&expenseCategories.length)){
+      expenseCategories=[];
+    }
+    throw error;
+  }
   expenseCategories=(data||[]).map(normalizeCategoryRecord);sortExpenseCategories();return expenseCategories;
 }
 async function insertExpenseCategory(name,sortOrder=0){
@@ -2928,15 +2935,30 @@ function handleSalaryAmountPreview(inp){
 // ============================================================
 
 
+async function fetchPersonalTableRows(table){
+  const step=1000;
+  let all=[],from=0;
+  while(true){
+    const {data,error}=await supabaseClient
+      .from(table)
+      .select('*')
+      .eq('owner_id',OWNER_ID)
+      .order('id',{ascending:false})
+      .range(from,from+step-1);
+    if(error)throw error;
+    if(data&&data.length)all.push(...data);
+    if(!data||data.length<step)break;
+    from+=step;
+  }
+  return all;
+}
 async function loadTransactions(){
   try{localStorage.removeItem('rh_tx_cache');}catch(e){}
-  const [res1, res2] = await Promise.all([
-    supabaseClient.from('transactions').select('*').eq('owner_id',OWNER_ID),
-    supabaseClient.from('manual_incomes').select('*').eq('owner_id',OWNER_ID)
+  const [data1, data2] = await Promise.all([
+    fetchPersonalTableRows('transactions'),
+    fetchPersonalTableRows('manual_incomes')
   ]);
-  if(res1.error) throw res1.error;
-  if(res2.error) throw res2.error;
-  const allData = [...(res1.data||[]), ...(res2.data||[])];
+  const allData = [...(data1||[]), ...(data2||[])];
   allData.sort((a,b) => {
     if(a.date !== b.date) return b.date.localeCompare(a.date);
     return b.id - a.id;
@@ -3573,7 +3595,9 @@ async function syncFirebaseStaffBonus(date){
       total+=amt;
       getU(t.user||t.username||t.name).earned+=amt;
     });
-    window.__todayServerPusatBonusWd = todayBonusWdSum;
+    if(monthKey===todayStr.slice(0,7)){
+      window.__todayServerPusatBonusWd = todayBonusWdSum;
+    }
     (closingRes.data||[]).forEach(r=>{
       const c=r.data||{};
       if(isFirebaseRecordDeleted(c)||c.closed!==true||c.canceled===true)return;
@@ -3680,7 +3704,7 @@ async function syncFirebaseStaffBonus(date){
     return false;
   }
 }
-async function refreshFirebaseRowsOnce(date,mode='selected'){
+async function refreshFirebaseRowsOnce(date,mode='selected',opts={}){
   // Baca ulang pakai range supaya data index lama/baru tetap kebaca walau field tanggal berbeda.
   if(!firebaseDb||!date)return;
   try{
@@ -3692,20 +3716,30 @@ async function refreshFirebaseRowsOnce(date,mode='selected'){
       todayFirebaseIncomeRows=rows.filter(t=>t.dateKey===date);
       todayFirebaseIncomeTotal=sumFirebaseRows(todayFirebaseIncomeRows);
       mergeTodayDigitalTxsForDate(date,todayFirebaseIncomeRows);
-      if(isLastDayOfMonth(date) && todayFirebaseIncomeTotal>0) uploadFirebaseIncomeForDate(date, todayFirebaseIncomeTotal, true);
-      renderTodayFirebaseIncomeHome();
-      renderZakatSection();
-  renderEmergencyFundSection();
-  renderSalaryFundSection();
-      renderProfitSummary();
-  renderFinanceReport();
-      renderCashFisik();
-      render();
+      const uploadedTodayNow=getUploadedFirebaseTransaction(date);
+      if(isLastDayOfMonth(date)&&todayFirebaseIncomeTotal>0&&(!uploadedTodayNow||Number(uploadedTodayNow.amount||0)!==todayFirebaseIncomeTotal)){
+        await uploadFirebaseIncomeForDate(date,todayFirebaseIncomeTotal,true);
+      }
+      if(!opts.skipRender){
+        if(typeof renderAllKasViews==='function')renderAllKasViews();
+        else{
+          renderTodayFirebaseIncomeHome();
+          renderZakatSection();
+          renderEmergencyFundSection();
+          renderSalaryFundSection();
+          renderProfitSummary();
+          renderCashFisik();
+          render();
+        }
+      }
     }else{
       firebaseIncomeRows=rows.filter(t=>t.dateKey===date);
       firebaseIncomeTotal=sumFirebaseRows(firebaseIncomeRows);
-      if(isLastDayOfMonth(date) && firebaseIncomeTotal>0) uploadFirebaseIncomeForDate(date, firebaseIncomeTotal, true);
-      renderFirebaseUploadCard();
+      const uploadedSelNow=getUploadedFirebaseTransaction(date);
+      if(isLastDayOfMonth(date)&&firebaseIncomeTotal>0&&(!uploadedSelNow||Number(uploadedSelNow.amount||0)!==firebaseIncomeTotal)){
+        await uploadFirebaseIncomeForDate(date,firebaseIncomeTotal,true);
+      }
+      if(!opts.skipRender)renderFirebaseUploadCard();
     }
   }catch(e){console.warn('Refresh Server Pusat range gagal:',e.message||e)}
 }
@@ -4555,6 +4589,7 @@ async function uploadPendingFirebaseDate(date){
     await uploadFirebaseIncomeForDate(item.date,freshTotal,true);
     pendingFirebaseUploads=pendingFirebaseUploads.filter(x=>x.date!==date);
     renderPendingUploadList();
+    showToast(`Sync ${item.date} berhasil`);
   }catch(e){showToast('Gagal cek ulang Server Pusat: '+e.message,5000)}
 }
 async function uploadFirebaseIncomeForDate(date,total,quiet=false){
@@ -4563,6 +4598,7 @@ async function uploadFirebaseIncomeForDate(date,total,quiet=false){
   const uploadedBefore=getUploadedFirebaseTransaction(date);
   const safeTotal=Number(total||0);
   if(safeTotal<=0 && !uploadedBefore)return showToast('Omset Server Pusat kosong, tidak ada yang perlu disync');
+  if(quiet && uploadedBefore && Number(uploadedBefore.amount||0)===safeTotal)return;
   // Sync berarti angka Kas Pribadi dibuat SAMA dengan Server Pusat, tapi record tetap LOCK dan tidak bisa dihapus manual.
   // Kalau Server Pusat sudah kosong setelah sebelumnya ada arsip, amount akan menjadi 0, bukan menghapus data.
   const row={id:getFirebaseUploadId(date),owner_id:OWNER_ID,date,description:`[SERVERPUSAT:${date}] Omset Kasir Server Pusat`,amount:safeTotal,type:'income'};
@@ -4571,10 +4607,11 @@ async function uploadFirebaseIncomeForDate(date,total,quiet=false){
     if(error)throw error;
     await loadTransactions();
     render();
-    if(!quiet)showToast('Sync berhasil. Kas Pribadi sekarang sama dengan Server Pusat.');
-    else showToast(`Sync ${date} berhasil`);
-    updateMonthValidityIdle();
-  }catch(e){showToast('Gagal sync: '+e.message)}
+    if(!quiet){
+      showToast('Sync berhasil. Kas Pribadi sekarang sama dengan Server Pusat.');
+      updateMonthValidityIdle();
+    }
+  }catch(e){if(!quiet)showToast('Gagal sync: '+e.message);else console.warn('Auto EOM sync gagal:',e);}
 }
 function renderFirebaseUploadCard(){
   const totalEl=$('firebaseUploadTotal'),statusEl=$('firebaseUploadStatus'),infoEl=$('firebaseUploadInfo'),btn=$('btnUploadFirebaseIncome'),auditEl=$('firebaseAuditInfo');
@@ -7844,19 +7881,489 @@ async function downloadMonthlyFinanceReport(){
   showToast(`Laporan XLS ${monthLabel} didownload`);
 }
 
+const KAS_REALTIME_DEBOUNCE_MS=350;
+const KAS_FALLBACK_POLL_MS=15000;
+const KAS_DIGITAL_SYNC_INTERVAL_MS=60000;
+const KAS_MARKET_SYNC_INTERVAL_MS=5*60*1000;
+const KAS_RESUME_MIN_GAP_MS=1500;
+const KAS_CHANNEL_RECONNECT_HIDDEN_MS=20000;
+
 let financeRealtimeRefreshTimer=0;
-function scheduleFinanceRealtimeRefresh(){
-  clearTimeout(financeRealtimeRefreshTimer);
-  financeRealtimeRefreshTimer=setTimeout(async()=>{
+let kasRealtimeDebounceTimer=0;
+let kasFallbackPollTimer=0;
+let kasLifecycleListenersBound=false;
+let kasRealtimeSyncing=false;
+let kasInitCompleted=false;
+let kasInitInFlight=false;
+let activeKasSyncPromise=null;
+let queuedKasSyncOpts=null;
+let lastKnownTodayDate=getLocalDateString();
+let lastBackgroundHiddenAt=0;
+let lastResumeSyncAt=0;
+let lastDigitalSyncAt=0;
+let lastMarketSyncAt=0;
+let lastRenderedCategorySig='';
+
+const personalRealtimeChannels=new Map();
+const personalRealtimeStatuses=new Map();
+const personalRealtimeRetryTimers=new Map();
+const personalRealtimeRetryCounts=new Map();
+const serverPusatRealtimeChannels=new Map();
+const serverPusatRealtimeStatuses=new Map();
+const serverPusatRealtimeRetryTimers=new Map();
+const serverPusatRealtimeRetryCounts=new Map();
+
+function isKasAppUnlocked(){
+  return Boolean(kasAppStarted&&!document.body.classList.contains('kas-locked'));
+}
+function isOwnerPayloadRelevant(payload){
+  const n=payload&&payload.new&&typeof payload.new==='object'?payload.new:null;
+  const o=payload&&payload.old&&typeof payload.old==='object'?payload.old:null;
+  if(n&&n.owner_id&&String(n.owner_id)!==OWNER_ID)return false;
+  if(o&&o.owner_id&&String(o.owner_id)!==OWNER_ID)return false;
+  return true;
+}
+function updateKasRealtimeBadge(stateOverride=''){
+  const badge=$('kasRealtimeBadge'),label=$('kasRealtimeLabel');
+  if(!badge||!label)return;
+  const online=typeof navigator==='undefined'||navigator.onLine!==false;
+  const personalOk=personalRealtimeStatuses.get('transactions')==='SUBSCRIBED';
+  const serverOk=!firebaseDb||serverPusatRealtimeStatuses.get('transactions')==='SUBSCRIBED';
+  let mode=stateOverride;
+  if(!mode){
+    if(!online)mode='offline';
+    else if(kasRealtimeSyncing||kasRefreshBusy)mode='syncing';
+    else if(personalOk&&serverOk)mode='live';
+    else mode='polling';
+  }
+  badge.classList.remove('is-live','is-syncing','is-polling','is-offline');
+  if(mode==='offline'){
+    badge.classList.add('is-offline');
+    label.textContent='Offline';
+  }else if(mode==='syncing'){
+    badge.classList.add('is-syncing');
+    label.textContent='Sync...';
+  }else if(mode==='live'){
+    badge.classList.add('is-live');
+    label.textContent='Live';
+  }else{
+    badge.classList.add('is-polling');
+    label.textContent='Auto Sync';
+  }
+}
+function computeKasCategorySignature(){
+  return (expenseCategories||[]).map(c=>`${c.id}:${c.name}:${c.sort_order}`).join('|');
+}
+function computeKasDataSignature(){
+  const txSig=(transactions||[]).map(t=>`${t.id}:${t.date}:${t.type}:${t.amount}:${t.category_id||''}:${t.category_name||''}:${t.description||''}`).join('|');
+  const obSig=(openingBalances||[]).map(r=>`${r.id}:${r.date}:${r.amount}:${r.description||''}`).join('|');
+  const efSig=(emergencyFundHistory||[]).map(r=>`${r.id}:${r.date}:${r.kind}:${r.amount}:${r.target_type||''}`).join('|');
+  const goldSig=(goldPurchases||[]).map(r=>`${r.id}:${r.date}:${r.entry_type}:${r.funding_source}:${r.gram}:${r.total_payment}`).join('|');
+  const cdSig=(cashDrawerAudits||[]).map(r=>`${r.id}:${r.dateKey}:${r.status}:${r.baseAmount}:${r.actualAmount}:${r.adjustmentAmount}:${r.notifyStatus}:${r.note||''}`).join('|');
+  const zakatSig=(zakatHistory||[]).map(r=>`${r.id}:${r.date}:${r.profitAtPayment}:${r.zakatPaid}:${r.cancelled?1:0}`).join('|');
+  const salSig=(salaryTargets||[]).map(r=>`${r.month_key}:${r.target_amount||0}:${r.bonus_saved||0}`).join('|');
+  const recSig=(receivables||[]).map(r=>`${r.id}:${r.name}:${r.amount}:${r.paid_amount}:${r.status}`).join('|');
+  const catSig=computeKasCategorySignature();
+  const adSig=autoDebitSettings?`${autoDebitSettings.enabled?1:0}:${autoDebitSettings.amount||0}:${autoDebitSettings.last_run_date||''}`:'';
+  const fbTodaySig=(todayFirebaseIncomeRows||[]).map(r=>`${r.id||r._docId||''}:${r.dateKey}:${r.amount}`).join('|');
+  const fbSelSig=currentPage==='firebase'?`${firebaseUploadDate}:${firebaseIncomeTotal}:${(firebaseIncomeRows||[]).length}`:'';
+  const digSig=`${(serverPusatDigitalTxs||[]).length}:${(serverPusatDigitalTxs||[]).reduce((s,x)=>s+Number(x.amount||0),0)}:${(serverPusatDigitalTxs||[]).reduce((s,x)=>s+Number(x.profit||0),0)}`;
+  return [
+    getLocalDateString(),
+    txSig,obSig,efSig,goldSig,cdSig,zakatSig,salSig,recSig,catSig,adSig,
+    `${todayFirebaseIncomeTotal}:${window.__todayServerPusatBonusWd||0}:${fbTodaySig}`,
+    digSig,
+    fbSelSig
+  ].join('##');
+}
+function renderAllKasViews(opts={}){
+  const catSig=computeKasCategorySignature();
+  const txModalOpen=Boolean($('transactionModal')&&!$('transactionModal').classList.contains('hidden'));
+  const editMetaOpen=Boolean($('editExpenseMetaModal')&&!$('editExpenseMetaModal').classList.contains('hidden'));
+  if(catSig!==lastRenderedCategorySig&&!txModalOpen&&!editMetaOpen){
+    renderCategorySelects();
+    lastRenderedCategorySig=catSig;
+  }
+  render();
+  renderCashFisik();
+  if(currentPage==='laporan'||opts.forceReport){
+    const openAccordions=[];
+    document.querySelectorAll('#reportCategoryList .category-accordion-detail').forEach(el=>{
+      if(el.id&&!el.classList.contains('hidden'))openAccordions.push(el.id);
+    });
+    renderFinanceReport();
+    openAccordions.forEach(id=>{
+      const el=$(id);
+      if(el)el.classList.remove('hidden');
+    });
+  }
+  if($('opsModal')&&!$('opsModal').classList.contains('hidden'))renderOpsTodayList();
+  if($('cashOutModal')&&!$('cashOutModal').classList.contains('hidden'))renderCashOutTodayList();
+  if($('salaryFundModal')&&!$('salaryFundModal').classList.contains('hidden'))renderSalaryFundModal();
+  if($('emergencyFundHistoryModal')&&!$('emergencyFundHistoryModal').classList.contains('hidden'))renderEmergencyFundHistoryModal();
+  if($('goldHistoryModal')&&!$('goldHistoryModal').classList.contains('hidden'))renderGoldHistoryModal();
+  if($('openingBalanceModal')&&!$('openingBalanceModal').classList.contains('hidden'))renderOpeningBalanceModal();
+  if($('autoDebitModal')&&!$('autoDebitModal').classList.contains('hidden'))renderAutoDebitModalContent();
+  if($('goldBuyModal')&&!$('goldBuyModal').classList.contains('hidden'))updateGoldBuyPreview();
+  if($('goldSellModal')&&!$('goldSellModal').classList.contains('hidden'))updateGoldSellPreview();
+  if($('zakatHistoryModal')&&!$('zakatHistoryModal').classList.contains('hidden')){
+    const h=getZakatHistory(),box=$('zakatHistoryList');
+    if(box)box.innerHTML=h.length?h.slice().reverse().map(r=>`<div class="item ${r.cancelled?'danger-card':''}"><div class="desc"><b>${r.date} ${r.cancelled?'(Batal)':''}</b><small>Dari laba ${formatRupiah(r.profitAtPayment)}</small></div><b class="num ${r.cancelled?'red':'gold'}">${formatRupiah(r.zakatPaid)}</b></div>`).join(''):'<div class="empty">Belum ada riwayat zakat</div>';
+  }
+  if($('categoryModal')&&!$('categoryModal').classList.contains('hidden')){
+    if(document.activeElement!==$('categoryNameInput'))renderCategoryModal();
+  }
+}
+async function handleKasDateRolloverIfNeeded(){
+  const nowToday=getLocalDateString();
+  if(!lastKnownTodayDate){lastKnownTodayDate=nowToday;return false;}
+  if(nowToday===lastKnownTodayDate)return false;
+  const oldToday=lastKnownTodayDate;
+  lastKnownTodayDate=nowToday;
+  ['inputDate','firebaseUploadDate','filterStartDate','filterEndDate','filterStartDateHistory','filterEndDateHistory','reportStartDate','reportEndDate'].forEach(id=>{
+    const el=$(id);
+    if(el&&el.value===oldToday)el.value=nowToday;
+  });
+  if(firebaseUploadDate===oldToday)firebaseUploadDate=nowToday;
+  try{await runDailyAutoDebit();}catch(e){console.warn('Auto Debet rollover gagal:',e);}
+  return true;
+}
+function mergeKasSyncOpts(a={},b={}){
+  return {
+    personal:Boolean(a.personal||b.personal),
+    serverPusat:Boolean(a.serverPusat||b.serverPusat),
+    digital:Boolean(a.digital||b.digital),
+    selectedServerDate:Boolean(a.selectedServerDate||b.selectedServerDate),
+    forceRender:Boolean(a.forceRender||b.forceRender),
+    throwOnError:Boolean(a.throwOnError||b.throwOnError)
+  };
+}
+async function executeKasSyncCycle(opts={}){
+  if(!supabaseClient||!isKasAppUnlocked())return false;
+  const dateRolledOver=await handleKasDateRolloverIfNeeded();
+  const syncPersonal=Boolean(opts.personal||opts.serverPusat||dateRolledOver);
+  const syncServer=Boolean(opts.serverPusat||dateRolledOver);
+  const beforeSig=computeKasDataSignature();
+  if(syncPersonal){
+    await Promise.all([
+      loadTransactions(),
+      loadEmergencyFundHistory().catch(()=>{}),
+      loadGoldPurchases().catch(()=>{}),
+      loadOpeningBalances().catch(()=>{}),
+      loadCashDrawerAudits().catch(()=>{}),
+      loadExpenseCategories().catch(()=>{}),
+      loadZakatHistory().catch(()=>{}),
+      loadSalaryTargets().catch(()=>{}),
+      loadReceivables().catch(()=>{}),
+      loadAutoDebitSettings().catch(()=>{})
+    ]);
+    await migrateLegacyEmergencyAndGoldFromTransactions().catch(()=>{});
+    await migrateLegacySaldoAwalFromTransactions().catch(()=>{});
+  }
+  if(syncServer&&firebaseDb){
+    const today=getLocalDateString();
+    const shouldRefreshDigital=Boolean(opts.digital||dateRolledOver||!lastDigitalSyncAt||(Date.now()-lastDigitalSyncAt>=KAS_DIGITAL_SYNC_INTERVAL_MS));
+    if(shouldRefreshDigital){
+      await loadServerPusatDigitalTxs().catch(()=>{});
+      lastDigitalSyncAt=Date.now();
+    }
+    await refreshFirebaseRowsOnce(today,'today',{skipRender:true});
+    if(!shouldRefreshDigital&&(todayFirebaseIncomeRows||[]).some(isDigitalServerTx)){
+      await loadServerPusatDigitalTxs().catch(()=>{});
+      lastDigitalSyncAt=Date.now();
+    }
+    if((opts.selectedServerDate||currentPage==='firebase')&&firebaseUploadDate&&firebaseUploadDate!==today){
+      await refreshFirebaseRowsOnce(firebaseUploadDate,'selected',{skipRender:true});
+    }else if(currentPage==='firebase'&&(!firebaseUploadDate||firebaseUploadDate===today)){
+      firebaseIncomeRows=[...(todayFirebaseIncomeRows||[])];
+      firebaseIncomeTotal=Number(todayFirebaseIncomeTotal||0);
+    }
+  }
+  const afterSig=computeKasDataSignature();
+  if(afterSig!==beforeSig||opts.forceRender){
+    renderAllKasViews({forceReport:Boolean(opts.forceRender)});
+    return true;
+  }
+  return false;
+}
+async function runKasSync(opts={}){
+  if(!supabaseClient||!isKasAppUnlocked())return false;
+  if(typeof navigator!=='undefined'&&navigator.onLine===false){
+    updateKasRealtimeBadge('offline');
+    return false;
+  }
+  if(activeKasSyncPromise){
+    queuedKasSyncOpts=mergeKasSyncOpts(queuedKasSyncOpts||{},opts);
+    return activeKasSyncPromise;
+  }
+  kasRealtimeSyncing=true;
+  updateKasRealtimeBadge('syncing');
+  activeKasSyncPromise=(async()=>{
+    let currentOpts={...opts};
+    let changed=false;
     try{
-      await Promise.all([loadTransactions(),loadEmergencyFundHistory().catch(()=>{}),loadGoldPurchases().catch(()=>{}),loadOpeningBalances().catch(()=>{})]);
-      try{await loadCashDrawerAudits();}catch(e){}
-      try{await loadExpenseCategories();}catch(e){}
-      render();
-      renderCashFisik();
-      renderGoldSection();
-    }catch(e){console.warn('Refresh finance realtime gagal:',e)}
-  },650);
+      while(true){
+        try{
+          const didChange=await executeKasSyncCycle(currentOpts);
+          if(didChange)changed=true;
+        }catch(e){
+          console.warn('Sinkronisasi realtime kas gagal:',e);
+          if(currentOpts.throwOnError)throw e;
+        }
+        if(!queuedKasSyncOpts)break;
+        currentOpts=queuedKasSyncOpts;
+        queuedKasSyncOpts=null;
+      }
+      return changed;
+    }finally{
+      kasRealtimeSyncing=false;
+      activeKasSyncPromise=null;
+      updateKasRealtimeBadge();
+    }
+  })();
+  return activeKasSyncPromise;
+}
+function scheduleKasRealtimeSync(opts={},delayMs=KAS_REALTIME_DEBOUNCE_MS){
+  if(!isKasAppUnlocked())return;
+  queuedKasSyncOpts=mergeKasSyncOpts(queuedKasSyncOpts||{},opts);
+  clearTimeout(kasRealtimeDebounceTimer);
+  kasRealtimeDebounceTimer=setTimeout(()=>{
+    const pending=queuedKasSyncOpts||{personal:true,serverPusat:true};
+    queuedKasSyncOpts=null;
+    runKasSync(pending);
+  },Math.max(80,Number(delayMs||KAS_REALTIME_DEBOUNCE_MS)));
+}
+function scheduleFinanceRealtimeRefresh(){
+  scheduleKasRealtimeSync({personal:true});
+}
+function clearChannelRetryTimer(map,key){
+  const t=map.get(key);
+  if(t){clearTimeout(t);map.delete(key);}
+}
+function subscribePersonalTableChannel(table,isCore=false){
+  if(!supabaseClient||!supabaseClient.channel||!isKasAppUnlocked())return;
+  clearChannelRetryTimer(personalRealtimeRetryTimers,table);
+  const existing=personalRealtimeChannels.get(table);
+  if(existing){
+    const state=String(existing.state||'');
+    if(state==='joined'||state==='joining')return;
+    try{supabaseClient.removeChannel(existing).catch(()=>{});}catch(e){}
+    personalRealtimeChannels.delete(table);
+  }
+  const ch=supabaseClient
+    .channel(`kas-rt-${table}-${Date.now().toString(36)}`)
+    .on('postgres_changes',{event:'*',schema:'public',table},payload=>{
+      if(!isOwnerPayloadRelevant(payload))return;
+      scheduleKasRealtimeSync({personal:true});
+    })
+    .subscribe(status=>{
+      const prevStatus=personalRealtimeStatuses.get(table)||'';
+      personalRealtimeStatuses.set(table,status);
+      updateKasRealtimeBadge();
+      if(status==='SUBSCRIBED'){
+        personalRealtimeRetryCounts.set(table,0);
+        if(prevStatus&&prevStatus!=='SUBSCRIBED'){
+          scheduleKasRealtimeSync({personal:true},150);
+        }
+      }else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){
+        personalRealtimeChannels.delete(table);
+        try{supabaseClient.removeChannel(ch).catch(()=>{});}catch(e){}
+        const retries=(personalRealtimeRetryCounts.get(table)||0)+1;
+        personalRealtimeRetryCounts.set(table,retries);
+        if(!isCore&&retries>1)return;
+        if(!document.hidden&&isKasAppUnlocked()&&navigator.onLine!==false){
+          const wait=Math.min(30000,3000*Math.pow(2,Math.min(retries-1,3)));
+          const timer=setTimeout(()=>{
+            if(!document.hidden&&isKasAppUnlocked())subscribePersonalTableChannel(table,isCore);
+          },wait);
+          personalRealtimeRetryTimers.set(table,timer);
+        }
+      }
+    });
+  personalRealtimeChannels.set(table,ch);
+}
+function subscribeServerPusatTableChannel(table,isCore=false){
+  if(!serverPusatClient||!serverPusatClient.channel||!isKasAppUnlocked())return;
+  clearChannelRetryTimer(serverPusatRealtimeRetryTimers,table);
+  const existing=serverPusatRealtimeChannels.get(table);
+  if(existing){
+    const state=String(existing.state||'');
+    if(state==='joined'||state==='joining')return;
+    try{serverPusatClient.removeChannel(existing).catch(()=>{});}catch(e){}
+    serverPusatRealtimeChannels.delete(table);
+  }
+  const ch=serverPusatClient
+    .channel(`kas-sp-rt-${table}-${Date.now().toString(36)}`)
+    .on('postgres_changes',{event:'*',schema:'public',table},payload=>{
+      const raw=(payload&&payload.new&&payload.new.data)||payload?.new||null;
+      const needDigital=table==='ppob_transactions'||Boolean(raw&&isDigitalServerTx(raw));
+      scheduleKasRealtimeSync({serverPusat:true,digital:needDigital,selectedServerDate:currentPage==='firebase'});
+    })
+    .subscribe(status=>{
+      const prevStatus=serverPusatRealtimeStatuses.get(table)||'';
+      serverPusatRealtimeStatuses.set(table,status);
+      updateKasRealtimeBadge();
+      if(status==='SUBSCRIBED'){
+        serverPusatRealtimeRetryCounts.set(table,0);
+        if(prevStatus&&prevStatus!=='SUBSCRIBED'){
+          scheduleKasRealtimeSync({serverPusat:true,digital:table==='ppob_transactions',selectedServerDate:currentPage==='firebase'},150);
+        }
+      }else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){
+        serverPusatRealtimeChannels.delete(table);
+        try{serverPusatClient.removeChannel(ch).catch(()=>{});}catch(e){}
+        const retries=(serverPusatRealtimeRetryCounts.get(table)||0)+1;
+        serverPusatRealtimeRetryCounts.set(table,retries);
+        if(!isCore&&retries>1)return;
+        if(!document.hidden&&isKasAppUnlocked()&&navigator.onLine!==false){
+          const wait=Math.min(30000,3000*Math.pow(2,Math.min(retries-1,3)));
+          const timer=setTimeout(()=>{
+            if(!document.hidden&&isKasAppUnlocked())subscribeServerPusatTableChannel(table,isCore);
+          },wait);
+          serverPusatRealtimeRetryTimers.set(table,timer);
+        }
+      }
+    });
+  serverPusatRealtimeChannels.set(table,ch);
+}
+function teardownKasRealtime(){
+  clearTimeout(financeRealtimeRefreshTimer);
+  clearTimeout(kasRealtimeDebounceTimer);
+  personalRealtimeRetryTimers.forEach(t=>clearTimeout(t));
+  personalRealtimeRetryTimers.clear();
+  serverPusatRealtimeRetryTimers.forEach(t=>clearTimeout(t));
+  serverPusatRealtimeRetryTimers.clear();
+  personalRealtimeChannels.forEach(ch=>{
+    try{if(supabaseClient)supabaseClient.removeChannel(ch).catch(()=>{});}catch(e){}
+  });
+  personalRealtimeChannels.clear();
+  personalRealtimeStatuses.clear();
+  serverPusatRealtimeChannels.forEach(ch=>{
+    try{if(serverPusatClient)serverPusatClient.removeChannel(ch).catch(()=>{});}catch(e){}
+  });
+  serverPusatRealtimeChannels.clear();
+  serverPusatRealtimeStatuses.clear();
+  updateKasRealtimeBadge('polling');
+}
+function ensureKasRealtimeChannels(forceReconnect=false){
+  if(!isKasAppUnlocked())return;
+  if(forceReconnect)teardownKasRealtime();
+  const personalTables=[
+    {table:'transactions',core:true},
+    {table:'manual_incomes',core:false},
+    {table:CASH_DRAWER_TABLE,core:false},
+    {table:EMERGENCY_FUND_TABLE,core:false},
+    {table:GOLD_PURCHASES_TABLE,core:false},
+    {table:OPENING_BALANCE_TABLE,core:false},
+    {table:'receivables',core:false},
+    {table:'zakat_history',core:false},
+    {table:'salary_targets',core:false},
+    {table:'expense_categories',core:false},
+    {table:'auto_debit_settings',core:false}
+  ];
+  personalTables.forEach(({table,core})=>subscribePersonalTableChannel(table,core));
+  if(serverPusatClient){
+    const spTables=[
+      {table:'transactions',core:true},
+      {table:'ppob_transactions',core:false},
+      {table:'manualBonuses',core:false},
+      {table:'closings',core:false}
+    ];
+    spTables.forEach(({table,core})=>subscribeServerPusatTableChannel(table,core));
+  }
+}
+function triggerResumeKasSync(opts={}){
+  if(!isKasAppUnlocked())return;
+  if(typeof navigator!=='undefined'&&navigator.onLine===false){
+    updateKasRealtimeBadge('offline');
+    return;
+  }
+  const now=Date.now();
+  if(!opts.force&&(now-lastResumeSyncAt)<KAS_RESUME_MIN_GAP_MS)return;
+  lastResumeSyncAt=now;
+  if(!kasInitCompleted){
+    if(!kasInitInFlight)initApp();
+    return;
+  }
+  const hiddenDuration=lastBackgroundHiddenAt?(now-lastBackgroundHiddenAt):0;
+  const forceReconnect=Boolean(opts.forceReconnect||hiddenDuration>=KAS_CHANNEL_RECONNECT_HIDDEN_MS);
+  lastBackgroundHiddenAt=0;
+  personalRealtimeRetryCounts.clear();
+  serverPusatRealtimeRetryCounts.clear();
+  ensureKasRealtimeChannels(forceReconnect);
+  runKasSync({
+    personal:true,
+    serverPusat:true,
+    digital:true,
+    selectedServerDate:currentPage==='firebase'
+  });
+  if(now-lastMarketSyncAt>=KAS_MARKET_SYNC_INTERVAL_MS){
+    lastMarketSyncAt=now;
+    refreshGoldPrice(false).catch(()=>{});
+    refreshStockWatchlist(false).catch(()=>{});
+  }
+}
+function startKasFallbackPoll(){
+  if(kasFallbackPollTimer)clearInterval(kasFallbackPollTimer);
+  kasFallbackPollTimer=setInterval(()=>{
+    if(document.hidden||!isKasAppUnlocked())return;
+    if(typeof navigator!=='undefined'&&navigator.onLine===false){
+      updateKasRealtimeBadge('offline');
+      return;
+    }
+    if(!kasInitCompleted){
+      if(!kasInitInFlight)initApp();
+      return;
+    }
+    ensureKasRealtimeChannels(false);
+    runKasSync({
+      personal:true,
+      serverPusat:true,
+      selectedServerDate:currentPage==='firebase'
+    });
+    if(Date.now()-lastMarketSyncAt>=KAS_MARKET_SYNC_INTERVAL_MS){
+      lastMarketSyncAt=Date.now();
+      refreshGoldPrice(false).catch(()=>{});
+      refreshStockWatchlist(false).catch(()=>{});
+    }
+  },KAS_FALLBACK_POLL_MS);
+}
+function stopKasFallbackPoll(){
+  if(kasFallbackPollTimer){
+    clearInterval(kasFallbackPollTimer);
+    kasFallbackPollTimer=0;
+  }
+}
+function bindKasLifecycleSync(){
+  if(kasLifecycleListenersBound)return;
+  kasLifecycleListenersBound=true;
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){
+      lastBackgroundHiddenAt=Date.now();
+    }else{
+      triggerResumeKasSync();
+    }
+  });
+  window.addEventListener('focus',()=>{
+    if(!document.hidden)triggerResumeKasSync();
+  });
+  window.addEventListener('pageshow',e=>{
+    if(e&&e.persisted)triggerResumeKasSync({forceReconnect:true});
+    else if(!document.hidden)triggerResumeKasSync();
+  });
+  window.addEventListener('online',()=>{
+    updateKasRealtimeBadge('syncing');
+    triggerResumeKasSync({force:true,forceReconnect:true});
+  });
+  window.addEventListener('offline',()=>{
+    updateKasRealtimeBadge('offline');
+  });
+}
+function ensureKasRealtimeStarted(){
+  lastKnownTodayDate=getLocalDateString();
+  bindKasLifecycleSync();
+  if(kasInitCompleted)ensureKasRealtimeChannels(false);
+  startKasFallbackPoll();
+  updateKasRealtimeBadge();
 }
 
 /* ===== Fitur Ganti Font Aplikasi ===== */
@@ -7936,6 +8443,8 @@ async function verifyKasSessionInBackground(){
   }catch(e){}
 }
 function showKasPinLock(message){
+  stopKasFallbackPoll();
+  teardownKasRealtime();
   document.body.classList.add('kas-locked');
   const err=$('kasPinError');
   if(err){
@@ -7979,7 +8488,8 @@ async function submitKasPinLogin(){
       persistKasSessionToken(data.sessionToken);
       kasPinFailCount=0;kasPinLockUntil=0;
       hideKasPinLock();
-      if(!kasAppStarted){kasAppStarted=true;initApp();}
+      if(!kasAppStarted||!kasInitCompleted){kasAppStarted=true;initApp();}
+      else{ensureKasRealtimeStarted();triggerResumeKasSync({force:true,forceReconnect:true});}
     }else{
       kasPinFailCount++;
       if(kasPinFailCount>=3){
@@ -8013,66 +8523,73 @@ function startKasPinGate(){
   }
 }
 
-async function initApp(){try{if(!initSupabase())return;
-  // Tampilkan loading saat fetch Supabase
-  const nb=$('netBalance');if(nb){nb.innerText='Memuat...';nb.style.opacity='0.5';}
-  const st=$('statusText'),sb=$('statusBadge');
-  if(st)st.innerText='Koneksi...';
-  if(sb){sb.style.background='#e0f2fe';sb.style.color='#0369a1';}
-  initFirebase();
-  // Tunggu Supabase + Server Pusat keduanya siap sebelum render pertama
-  const SERVER_TIMEOUT=4000; // max tunggu 4 detik
-  await loadTransactions();
-  try{await loadEmergencyFundHistory();}catch(e){console.warn('Tabel emergency_fund_entries belum siap:',e)}
-  try{await loadGoldPurchases();}catch(e){console.warn('Tabel gold_purchases belum siap:',e)}
-  try{await loadOpeningBalances();}catch(e){console.warn('Tabel opening_balances belum siap:',e)}
-  try{await loadCashDrawerAudits();}catch(e){console.warn('Tabel audit cash fisik belum siap:',e)}
-  restoreGoldPriceCache();
-  restoreDigitalTxsCache();
-  restoreStockWatchlistState();
-  try{await loadExpenseCategories();await ensureDefaultExpenseCategories();await migrateLegacyExpenseCategories();}catch(e){console.warn('Kategori belum siap:',e)}
-  await migrateLegacyEmergencyAndGoldFromTransactions();
-  await migrateLegacySaldoAwalFromTransactions();
-  try{await loadSalaryTargets();}catch(e){console.warn('Salary targets gagal diload',e)}
-  await loadZakatHistory();
-  await loadReceivables();
-  if(firebaseDb){
-    // Tunggu snapshot pertama Server Pusat hari ini + rincian PPOB agar laba est akurat.
-    await Promise.race([
-      Promise.all([startTodayFirebaseWatch(),loadServerPusatDigitalTxs()]),
-      new Promise(r=>setTimeout(r,SERVER_TIMEOUT))
-    ]);
-    if(currentPage==='firebase')startFirebaseWatch(firebaseUploadDate||getLocalDateString());
-    else{
-      firebaseIncomeRows=[...(todayFirebaseIncomeRows||[])];
-      firebaseIncomeTotal=Number(todayFirebaseIncomeTotal||0);
-    }
-  }
-  try{await runDailyAutoDebit();await loadTransactions();}catch(e){console.warn('Auto Debet Harian gagal jalan:',e)}
-  // Semua data siap — render sekali, langsung akurat
-  if(nb)nb.style.opacity='1';
-  if(st)st.innerText='Aman';
-  if(sb){sb.style.background='';sb.style.color='';}
-  render();renderCashFisik();renderGoldSection();renderStockWatchSection();
-  refreshGoldPrice(false);
-  refreshStockWatchlist(false);
-  // Supabase Realtime: auto-refresh saat ada perubahan transaksi
+async function initApp(){
+  if(kasInitInFlight)return;
+  kasInitInFlight=true;
   try{
-    supabaseClient.channel('rh-tx-realtime')
-      .on('postgres_changes',{event:'*',schema:'public',table:'transactions',filter:`owner_id=eq.${OWNER_ID}`},async()=>{
-        scheduleFinanceRealtimeRefresh();
-      }).subscribe();
-    supabaseClient.channel('rh-cash-drawer-realtime')
-      .on('postgres_changes',{event:'*',schema:'public',table:CASH_DRAWER_TABLE,filter:`owner_id=eq.${OWNER_ID}`},async()=>{
-        try{await loadCashDrawerAudits();render();renderCashFisik();renderCashDrawerPage();}catch(e){console.warn('Realtime audit cash fisik gagal:',e)}
-      }).subscribe();
-    supabaseClient.channel('rh-emergency-gold-realtime')
-      .on('postgres_changes',{event:'*',schema:'public',table:EMERGENCY_FUND_TABLE,filter:`owner_id=eq.${OWNER_ID}`},()=>{scheduleFinanceRealtimeRefresh();})
-      .on('postgres_changes',{event:'*',schema:'public',table:GOLD_PURCHASES_TABLE,filter:`owner_id=eq.${OWNER_ID}`},()=>{scheduleFinanceRealtimeRefresh();})
-      .on('postgres_changes',{event:'*',schema:'public',table:OPENING_BALANCE_TABLE,filter:`owner_id=eq.${OWNER_ID}`},()=>{scheduleFinanceRealtimeRefresh();})
-      .subscribe();
-  }catch(e){console.warn('Realtime tidak aktif:',e);}
-  showToast('Supabase tersambung')}catch(e){console.error(e);showToast('Gagal konek: '+e.message,6000)}}startKasPinGate();
+    if(!supabaseClient&&!initSupabase())return;
+    // Tampilkan loading saat fetch Supabase
+    const nb=$('netBalance');if(nb){nb.innerText='Memuat...';nb.style.opacity='0.5';}
+    const st=$('statusText'),sb=$('statusBadge');
+    if(st)st.innerText='Koneksi...';
+    if(sb){sb.style.background='#e0f2fe';sb.style.color='#0369a1';}
+    updateKasRealtimeBadge('syncing');
+    if(!firebaseDb)initFirebase();
+    // Tunggu Supabase + Server Pusat keduanya siap sebelum render pertama
+    const SERVER_TIMEOUT=4000; // max tunggu 4 detik
+    await loadTransactions();
+    try{await loadEmergencyFundHistory();}catch(e){console.warn('Tabel emergency_fund_entries belum siap:',e)}
+    try{await loadGoldPurchases();}catch(e){console.warn('Tabel gold_purchases belum siap:',e)}
+    try{await loadOpeningBalances();}catch(e){console.warn('Tabel opening_balances belum siap:',e)}
+    try{await loadCashDrawerAudits();}catch(e){console.warn('Tabel audit cash fisik belum siap:',e)}
+    restoreGoldPriceCache();
+    restoreDigitalTxsCache();
+    restoreStockWatchlistState();
+    try{await loadExpenseCategories();await ensureDefaultExpenseCategories();await migrateLegacyExpenseCategories();}catch(e){console.warn('Kategori belum siap:',e)}
+    await migrateLegacyEmergencyAndGoldFromTransactions();
+    await migrateLegacySaldoAwalFromTransactions();
+    try{await loadSalaryTargets();}catch(e){console.warn('Salary targets gagal diload',e)}
+    await loadZakatHistory();
+    await loadReceivables();
+    if(firebaseDb){
+      // Tunggu snapshot pertama Server Pusat hari ini + rincian PPOB agar laba est akurat.
+      await Promise.race([
+        Promise.all([startTodayFirebaseWatch(),loadServerPusatDigitalTxs()]),
+        new Promise(r=>setTimeout(r,SERVER_TIMEOUT))
+      ]);
+      lastDigitalSyncAt=Date.now();
+      if(currentPage==='firebase')startFirebaseWatch(firebaseUploadDate||getLocalDateString());
+      else{
+        firebaseIncomeRows=[...(todayFirebaseIncomeRows||[])];
+        firebaseIncomeTotal=Number(todayFirebaseIncomeTotal||0);
+      }
+    }
+    try{await runDailyAutoDebit();await loadTransactions();}catch(e){console.warn('Auto Debet Harian gagal jalan:',e)}
+    // Semua data siap — render sekali, langsung akurat
+    if(nb)nb.style.opacity='1';
+    if(st)st.innerText='Aman';
+    if(sb){sb.style.background='';sb.style.color='';}
+    kasInitCompleted=true;
+    lastRenderedCategorySig=computeKasCategorySignature();
+    renderAllKasViews({forceReport:currentPage==='laporan'});
+    renderGoldSection();renderStockWatchSection();
+    refreshGoldPrice(false);
+    refreshStockWatchlist(false);
+    lastMarketSyncAt=Date.now();
+    // Supabase Realtime (Personal Kas + Server Pusat) + Auto-Resume + Polling Cadangan
+    try{
+      ensureKasRealtimeStarted();
+    }catch(e){console.warn('Realtime tidak aktif:',e);}
+    showToast('Supabase tersambung');
+  }catch(e){
+    console.error(e);
+    updateKasRealtimeBadge('polling');
+    try{ensureKasRealtimeStarted();}catch(_){}
+    showToast('Gagal konek: '+e.message,6000);
+  }finally{
+    kasInitInFlight=false;
+  }
+}startKasPinGate();
 
 // ============================================================
 // GLOBAL MODAL KEYBOARD FIX (addition, tidak mengubah logic lama)

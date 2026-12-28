@@ -12,7 +12,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="assets/css/style.css?v=modern-banking-fix11-20260622">
-  <link rel="stylesheet" href="assets/css/new_override.css?v=laci-move-cat-20261226_01">
+  <link rel="stylesheet" href="assets/css/new_override.css?v=realtime-sync-20261228">
   <style id="kasPinLockStyle">
     /* PIN login gate: aplikasi tersembunyi sampai PIN benar */
     body.kas-locked main.app, body.kas-locked nav.nav, body.kas-locked button.fab { display:none !important; }
@@ -989,7 +989,7 @@
       <!-- Hero Saldo -->
       <div class="hero">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
-          <div class="label">Saldo Bersih · Semua Data Supabase</div>
+          <div class="label hero-label-live"><span>Saldo Bersih</span><button id="kasRealtimeBadge" type="button" class="kas-live-pill is-syncing" onclick="refreshKasApp()" title="Status realtime (tap untuk sinkronkan sekarang)"><span id="kasRealtimeDot" class="kas-live-dot"></span><span id="kasRealtimeLabel">Sync...</span></button></div>
           <div style="display:flex;gap:6px;align-items:center">
             <button type="button" onclick="openOpeningBalanceModal()" style="border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.16);color:#fff;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">+ Saldo Awal</button>
             <button id="fontSwitchBtn" type="button" onclick="toggleAppFont()">Aa Font</button>
@@ -1675,6 +1675,6 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=backup-restore-fix-20261227"></script>
+<script src="assets/js/app.js?v=realtime-sync-20261228"></script>
 </body>
 </html>
