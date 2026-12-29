@@ -34,6 +34,129 @@ kasSessionToken=readSavedKasSessionToken();
 const SERVER_PUSAT_URL='https://ismjupxoiywttkrekmfg.supabase.co';
 const SERVER_PUSAT_ANON_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlzbWp1cHhvaXl3dHRrcmVrbWZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkyNzc4MDEsImV4cCI6MjA5NDg1MzgwMX0.WVwqEdkPQ_x9NWR8QXTm85mIAvN8d9V2FaMJ2NiAMC0';
 let serverPusatClient=null;
+const kasArchiveClient=(typeof window!=='undefined'&&window.SamsungArchive)
+  ? window.SamsungArchive.createClient({namespace:'kas_pribadi',supabaseUrl:SUPABASE_URL,supabaseAnonKey:SUPABASE_ANON_KEY})
+  : null;
+const pusatArchiveClientForKas=(typeof window!=='undefined'&&window.SamsungArchive)
+  ? window.SamsungArchive.createClient({namespace:'rocky_pusat',supabaseUrl:SERVER_PUSAT_URL,supabaseAnonKey:SERVER_PUSAT_ANON_KEY})
+  : null;
+let kasArchiveBundleCache={ok:false,locked_months:[],tables:{},counts:{},fromOfflineCache:false,online:false};
+let kasArchivedTxMonthsSet=new Set();
+let kasArchiveLoadPromise=null;
+
+async function ensureKasArchiveLoaded(force=false){
+  if(!kasArchiveClient)return kasArchiveBundleCache;
+  if(!force&&kasArchiveBundleCache&&kasArchiveBundleCache.cached_at&&(Date.now()-kasArchiveBundleCache.cached_at<20000)){
+    return kasArchiveBundleCache;
+  }
+  if(kasArchiveLoadPromise&&!force)return kasArchiveLoadPromise;
+  kasArchiveLoadPromise=(async()=>{
+    try{
+      const bundle=await kasArchiveClient.fetchArchiveBundle({lockedOnly:true});
+      kasArchiveBundleCache=bundle||kasArchiveBundleCache;
+      const archivedTxAll=[
+        ...(kasArchiveBundleCache?.tables?.transactions||[]),
+        ...(kasArchiveBundleCache?.tables?.manual_incomes||[])
+      ];
+      kasArchivedTxMonthsSet=window.SamsungArchive
+        ? window.SamsungArchive.extractArchivedMonthsFromRows(archivedTxAll,'date')
+        : new Set();
+    }catch(e){
+      console.warn('Gagal muat arsip Samsung kas_pribadi:',e?.message||e);
+    }finally{
+      kasArchiveLoadPromise=null;
+      try{updateSamsungKasArchiveCard();}catch(_){}
+    }
+    return kasArchiveBundleCache;
+  })();
+  return kasArchiveLoadPromise;
+}
+
+function updateSamsungKasArchiveCard(){
+  const pill=$('samsungKasStatusPill'),desc=$('samsungKasStatusDesc'),inp=$('samsungKasCloseMonth');
+  if(inp&&!inp.value){
+    const curMk=getLocalDateString().slice(0,7);
+    inp.value=window.SamsungArchive?window.SamsungArchive.previousMonthKey(curMk):curMk;
+  }
+  if(!pill||!desc)return;
+  const locked=Array.isArray(kasArchiveBundleCache?.locked_months)?kasArchiveBundleCache.locked_months:[];
+  const txCount=(kasArchiveBundleCache?.tables?.transactions?.length||0)+(kasArchiveBundleCache?.tables?.manual_incomes?.length||0);
+  if(kasArchiveBundleCache?.online){
+    pill.innerText='Online Samsung';
+    pill.style.background='#dcfce7';
+    pill.style.color='#15803d';
+    desc.innerText=`Terhubung ke Samsung Note 20 · ${locked.length} bulan terkunci (${locked.join(', ')||'belum ada'}) · ${txCount} transaksi arsip tersambung.`;
+  }else if(txCount>0||locked.length>0){
+    pill.innerText='Cache Offline';
+    pill.style.background='#fef3c7';
+    pill.style.color='#b45309';
+    desc.innerText=`Samsung offline — memakai cache lokal aman (${locked.length} bulan terkunci · ${txCount} transaksi arsip).`;
+  }else{
+    pill.innerText='Menunggu';
+    pill.style.background='#e0f2fe';
+    pill.style.color='#0369a1';
+    desc.innerText='Belum ada bulan terkunci di Samsung Note 20 atau sedang menghubungkan...';
+  }
+}
+
+async function openSamsungDashboardFromKas(){
+  if(!kasArchiveClient)return showToast('Modul arsip Samsung belum siap');
+  try{
+    showToast('Mencari URL HTTPS Samsung terbaru...',2000);
+    const url=await kasArchiveClient.discoverUrl(true);
+    if(!url)return showToast('URL Samsung belum terdaftar di Supabase',4000);
+    window.open(url,'_blank','noopener');
+  }catch(e){
+    showToast('Gagal buka Dashboard Samsung: '+(e?.message||e),4000);
+  }
+}
+
+async function refreshSamsungKasArchiveNow(){
+  showToast('Menyinkronkan arsip Samsung...');
+  await ensureKasArchiveLoaded(true);
+  await Promise.all([loadTransactions(),loadZakatHistory(),loadCashDrawerAudits(),loadSalaryTargets()]);
+  renderAllKasViews({forceReport:currentPage==='laporan'});
+  showToast(kasArchiveBundleCache?.online?'Arsip Samsung tersinkron':'Samsung offline, memakai cache lokal');
+}
+
+async function lockKasMonthToSamsung(){
+  if(!kasArchiveClient)return showToast('Modul arsip Samsung belum siap');
+  const curMk=getLocalDateString().slice(0,7);
+  const mk=String($('samsungKasCloseMonth')?.value||(window.SamsungArchive?window.SamsungArchive.previousMonthKey(curMk):curMk)).trim();
+  if(!/^\d{4}-\d{2}$/.test(mk))return showToast('Pilih bulan (YYYY-MM) yang valid');
+  if(!confirm(`Tutup Buku & Kunci Permanen bulan ${mk} ke Samsung Note 20?\n\nServer Samsung akan menarik data terbaru dari Supabase lalu mengunci arsip bulan ${mk} secara permanen.`))return;
+  try{
+    showToast(`Menyinkronkan & mengunci bulan ${mk}...`,4000);
+    const res=await kasArchiveClient.lockMonth(mk,{lockedBy:'kas_pribadi_app'});
+    await ensureKasArchiveLoaded(true);
+    await Promise.all([loadTransactions(),loadZakatHistory(),loadCashDrawerAudits(),loadSalaryTargets()]);
+    renderAllKasViews({forceReport:currentPage==='laporan'});
+    showToast(`Bulan ${mk} LOCKED & VERIFIED (${res?.total_records||0} record aman di Samsung)!`,5000);
+  }catch(e){
+    showToast('Gagal kunci bulan ke Samsung: '+(e?.message||e),6000);
+  }
+}
+
+function unlockKasMonthInSamsung(){
+  if(!kasArchiveClient)return showToast('Modul arsip Samsung belum siap');
+  const curMk=getLocalDateString().slice(0,7);
+  const mk=String($('samsungKasCloseMonth')?.value||(window.SamsungArchive?window.SamsungArchive.previousMonthKey(curMk):curMk)).trim();
+  if(!/^\d{4}-\d{2}$/.test(mk))return showToast('Pilih bulan (YYYY-MM) yang valid');
+  openPasswordModal(async()=>{
+    const pin=String($('confirmPasswordInput')?.value||'').trim();
+    const typedPin=pin||prompt(`Konfirmasi PIN Kas Pribadi untuk Unlock Darurat bulan ${mk}:`);
+    if(!typedPin)return;
+    try{
+      await kasArchiveClient.unlockMonth(mk,{pin:typedPin,reason:'Unlock darurat via app kas_pribadi'});
+      await ensureKasArchiveLoaded(true);
+      await loadTransactions();
+      renderAllKasViews({forceReport:currentPage==='laporan'});
+      showToast(`Kunci bulan ${mk} dibuka sementara.`);
+    }catch(e){
+      showToast('Gagal unlock darurat: '+(e?.message||e),5500);
+    }
+  });
+}
 const CASH_DRAWER_TABLE='cash_drawer_audits';
 const EMERGENCY_FUND_TABLE='emergency_fund_entries';
 const GOLD_PURCHASES_TABLE='gold_purchases';
@@ -1682,23 +1805,43 @@ function getZakatHistory(){return Array.isArray(zakatHistory)?zakatHistory:[]}
 function persistZakatLocal(history=getZakatHistory()){try{localStorage.setItem(ZAKAT_LOCAL_BACKUP_KEY,JSON.stringify((history||[]).map(normalizeZakatRecord)))}catch(e){}}
 function readZakatLocal(){try{return (JSON.parse(localStorage.getItem(ZAKAT_LOCAL_BACKUP_KEY)||'[]')||[]).map(normalizeZakatRecord)}catch(e){return[]}}
 async function loadZakatHistory(){
-  if(!supabaseClient){zakatHistory=readZakatLocal();return zakatHistory}
+  await ensureKasArchiveLoaded(false).catch(()=>{});
+  const archivedZakat=(kasArchiveBundleCache?.tables?.zakat_history||[]).map(r=>normalizeZakatRecord({...r,_fromSamsungArchive:true}));
+  if(!supabaseClient){
+    const localRows=readZakatLocal();
+    zakatHistory=window.SamsungArchive
+      ? window.SamsungArchive.mergeRows(archivedZakat,localRows,'id',{markArchivedOnly:true})
+      : localRows;
+    return zakatHistory;
+  }
   const{data,error}=await supabaseClient.from('zakat_history').select('*').eq('owner_id',OWNER_ID).order('id',{ascending:true});
-  if(error){const backup=readZakatLocal();if(backup.length){zakatHistory=backup;showToast('Riwayat zakat pakai backup lokal');return zakatHistory}throw error}
-  zakatHistory=(data||[]).map(normalizeZakatRecord);
+  if(error){
+    const backup=readZakatLocal();
+    const baseRows=backup.length?backup:[];
+    zakatHistory=window.SamsungArchive
+      ? window.SamsungArchive.mergeRows(archivedZakat,baseRows,'id',{markArchivedOnly:true})
+      : baseRows;
+    if(zakatHistory.length){showToast('Riwayat zakat pakai backup lokal/arsip');return zakatHistory;}
+    throw error;
+  }
+  const liveRows=(data||[]).map(normalizeZakatRecord);
+  zakatHistory=window.SamsungArchive
+    ? window.SamsungArchive.mergeRows(archivedZakat,liveRows,'id',{markArchivedOnly:true})
+    : liveRows;
   persistZakatLocal(zakatHistory);
   return zakatHistory;
 }
 async function saveZakatHistory(history){
-  const clean=(history||[]).map(normalizeZakatRecord);
+  const clean=(history||[]).map(r=>({...normalizeZakatRecord(r),_fromSamsungArchive:Boolean(r?._fromSamsungArchive)}));
   const old=getZakatHistory();
   zakatHistory=clean;
   persistZakatLocal(clean);
   if(!supabaseClient)return;
   const del=await supabaseClient.from('zakat_history').delete().eq('owner_id',OWNER_ID);
   if(del.error){zakatHistory=old;persistZakatLocal(old);throw del.error}
-  if(!clean.length)return;
-  const rows=clean.map(r=>({id:r.id,owner_id:OWNER_ID,date:r.date,profit_at_payment:roundRp(r.profitAtPayment),zakat_paid:roundRp(r.zakatPaid),cancelled:!!r.cancelled,cancelled_at:r.cancelledAt||null,note:r.note||''}));
+  const liveOnly=clean.filter(r=>!r._fromSamsungArchive);
+  if(!liveOnly.length)return;
+  const rows=liveOnly.map(r=>({id:r.id,owner_id:OWNER_ID,date:r.date,profit_at_payment:roundRp(r.profitAtPayment),zakat_paid:roundRp(r.zakatPaid),cancelled:!!r.cancelled,cancelled_at:r.cancelledAt||null,note:r.note||''}));
   const ins=await supabaseClient.from('zakat_history').insert(rows);
   if(ins.error){showToast('Zakat aman di backup lokal, Supabase gagal simpan');throw ins.error}
 }
@@ -1976,9 +2119,17 @@ function persistOpeningBalancesLocal(list=getOpeningBalances()){
 function readOpeningBalancesLocal(){
   try{return (JSON.parse(localStorage.getItem(OPENING_BALANCE_LOCAL_BACKUP_KEY)||'[]')||[]).map(normalizeOpeningBalanceRecord)}catch(e){return[]}
 }
-function getOpeningBalanceTotal(datePred=null){
+function getOpeningBalanceTotal(datePred=null,opts={}){
+  const respectArchive=Boolean(opts&&opts.respectArchiveDedupe);
   return getOpeningBalances()
-    .filter(r=>r&&(!datePred||datePred(String(r.date||'').slice(0,10))))
+    .filter(r=>{
+      if(!r)return false;
+      if(datePred&&!datePred(String(r.date||'').slice(0,10)))return false;
+      if(respectArchive&&window.SamsungArchive&&kasArchivedTxMonthsSet.size>0){
+        if(window.SamsungArchive.isOpeningBalanceSupersededByArchive(r,kasArchivedTxMonthsSet))return false;
+      }
+      return true;
+    })
     .reduce((sum,r)=>sum+Math.max(0,roundRp(r.amount||0)),0);
 }
 async function loadOpeningBalances(){
@@ -2074,16 +2225,18 @@ function renderOpeningBalanceModal(){
     box.innerHTML='<div class="empty">Belum ada Saldo Awal bulan lalu.</div>';
     return;
   }
-  box.innerHTML=list.map(r=>`
+  box.innerHTML=list.map(r=>{
+    const superseded=window.SamsungArchive&&window.SamsungArchive.isOpeningBalanceSupersededByArchive(r,kasArchivedTxMonthsSet);
+    return `
     <div class="debt-list-item">
       <div style="min-width:0;flex:1">
         <b style="font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(cleanSaldoAwalDesc(r.description))}</b>
-        <small style="color:#0369a1;font-weight:700">${escapeHtml(r.date)} · Kebal Reset</small>
+        <small style="color:${superseded?'#15803d':'#0369a1'};font-weight:700">${escapeHtml(r.date)} · ${superseded?'Tercover Arsip Samsung (anti double-count)':'Kebal Reset'}</small>
       </div>
       <b class="num" style="font-size:13px;color:#0284c7;white-space:nowrap">+${formatRupiah(r.amount).replace('Rp','')}</b>
       <button class="x" onclick="deleteOpeningBalanceWithPin(${Number(r.id)})" title="Hapus saldo awal">×</button>
     </div>
-  `).join('');
+  `;}).join('');
 }
 function openOpeningBalanceModal(){
   if($('obInputDate'))$('obInputDate').value=getLocalDateString();
@@ -2514,11 +2667,22 @@ function deleteEmergencyFundEntryWithPin(id){
 // ============================================================
 let salaryTargets=[];
 async function loadSalaryTargets(){
-  if(!supabaseClient)return;
+  await ensureKasArchiveLoaded(false).catch(()=>{});
+  const archivedTargets=Array.isArray(kasArchiveBundleCache?.tables?.salary_targets)?kasArchiveBundleCache.tables.salary_targets:[];
+  if(!supabaseClient){
+    salaryTargets=archivedTargets;
+    return;
+  }
   try{
     const {data,error}=await supabaseClient.from('salary_targets').select('*').eq('owner_id',OWNER_ID);
-    if(!error&&data) salaryTargets=data;
-  }catch(e){console.warn('loadSalaryTargets',e)}
+    const live=(!error&&Array.isArray(data))?data:[];
+    salaryTargets=window.SamsungArchive
+      ? window.SamsungArchive.mergeRows(archivedTargets,live,'month_key')
+      : live;
+  }catch(e){
+    console.warn('loadSalaryTargets',e);
+    if(archivedTargets.length&&!salaryTargets.length)salaryTargets=archivedTargets;
+  }
 }
 function getSalaryFundTarget(monthKey){
   const mk=monthKey||getSalaryFundMonthKey();
@@ -2954,16 +3118,34 @@ async function fetchPersonalTableRows(table){
 }
 async function loadTransactions(){
   try{localStorage.removeItem('rh_tx_cache');}catch(e){}
+  await ensureKasArchiveLoaded(false).catch(()=>{});
   const [data1, data2] = await Promise.all([
     fetchPersonalTableRows('transactions'),
     fetchPersonalTableRows('manual_incomes')
   ]);
-  const allData = [...(data1||[]), ...(data2||[])];
+  const liveData = [...(data1||[]), ...(data2||[])];
+  const archivedData = [
+    ...(kasArchiveBundleCache?.tables?.transactions||[]),
+    ...(kasArchiveBundleCache?.tables?.manual_incomes||[])
+  ];
+  const allData = window.SamsungArchive
+    ? window.SamsungArchive.mergeRows(archivedData, liveData, 'id', { markArchivedOnly: true })
+    : liveData;
   allData.sort((a,b) => {
-    if(a.date !== b.date) return b.date.localeCompare(a.date);
-    return b.id - a.id;
+    const da=String(a.date||''), db=String(b.date||'');
+    if(da !== db) return db.localeCompare(da);
+    return Number(b.id||0) - Number(a.id||0);
   });
-  transactions=allData.map(r=>({id:Number(r.id),date:r.date,description:r.description,amount:Number(r.amount||0),type:r.type,category_id:r.category_id||null,category_name:r.category_name||''}));
+  transactions=allData.map(r=>({
+    id:Number(r.id),
+    date:r.date,
+    description:r.description,
+    amount:Number(r.amount||0),
+    type:r.type,
+    category_id:r.category_id||null,
+    category_name:r.category_name||'',
+    _fromSamsungArchive:Boolean(r._fromSamsungArchive)
+  }));
   return transactions;
 }
 async function saveTransaction(t){
@@ -3014,6 +3196,22 @@ async function clearManualTransactions(){
 async function clearAllTransactions(){
   // Reset FULL: hapus semua transaksi Server Pusat, termasuk data Server Pusat sync/LOCK, cash out, dan ops.
   return clearFullSupabaseData();
+}
+async function clearPreviousMonthsSupabaseData(curMk){
+  if(!supabaseClient)throw new Error('Supabase belum aktif');
+  const monthStart=`${curMk}-01`;
+  const failedTables=[];
+  const ops=[
+    supabaseClient.from('transactions').delete().eq('owner_id',OWNER_ID).lt('date',monthStart).neq('type',DEBT_IN_TYPE).neq('type',DEBT_PAY_TYPE).then(({error})=>{if(error)failedTables.push('transactions')}),
+    supabaseClient.from('manual_incomes').delete().eq('owner_id',OWNER_ID).lt('date',monthStart).then(({error})=>{if(error)failedTables.push('manual_incomes')}),
+    supabaseClient.from('zakat_history').delete().eq('owner_id',OWNER_ID).lt('date',monthStart).then(({error})=>{if(error)failedTables.push('zakat_history')}),
+    supabaseClient.from(CASH_DRAWER_TABLE).delete().eq('owner_id',OWNER_ID).lt('date_key',monthStart).then(({error})=>{if(error)failedTables.push(CASH_DRAWER_TABLE)}),
+    supabaseClient.from('salary_targets').delete().eq('owner_id',OWNER_ID).lt('month_key',curMk).then(({error})=>{if(error)failedTables.push('salary_targets')})
+  ];
+  await Promise.all(ops);
+  if(failedTables.length){
+    throw new Error('Sebagian tabel bulan lalu gagal dihapus ('+failedTables.join(', ')+')');
+  }
 }
 async function clearFullSupabaseData(){
   if(!supabaseClient)throw new Error('Supabase belum aktif');
@@ -3220,7 +3418,11 @@ const SERVER_PUSAT_RANGE_LIMIT=1500;
 async function fetchFirebaseRowsByRange(start,end){
   if(!serverPusatClient)return [];
   const merged={};
-  const addRows=(rows=[])=>rows.forEach(r=>{merged[String(r.id)]={id:r.id,_docId:r.id,...((r&&r.data&&typeof r.data==='object')?r.data:{})}});
+  const addRows=(rows=[])=>rows.forEach(r=>{
+    const body=(r&&r.data&&typeof r.data==='object')?r.data:r;
+    const rid=String(r?.id||body?.id||'');
+    if(rid)merged[rid]={id:rid,_docId:rid,...body};
+  });
   const rangeQuery=async(field,from,to)=>{
     const path=`data->>${field}`;
     let allData=[];
@@ -3245,6 +3447,18 @@ async function fetchFirebaseRowsByRange(start,end){
     const {data,error}=await serverPusatClient.from('transactions').select('id,data').limit(5000);
     if(error)throw error;
     addRows(data||[]);
+  }
+  if(pusatArchiveClientForKas&&start){
+    try{
+      const archRes=await pusatArchiveClientForKas.fetchRecords('transactions',{dateFrom:start,dateTo:end||start,lockedOnly:true});
+      if(Array.isArray(archRes?.rows)&&archRes.rows.length){
+        archRes.rows.forEach(r=>{
+          const body=(r&&r.data&&typeof r.data==='object')?r.data:r;
+          const rid=String(r?.id||body?.id||'');
+          if(rid&&!merged[rid])merged[rid]={id:rid,_docId:rid,...body};
+        });
+      }
+    }catch(_){}
   }
   const rows=Object.values(merged);
   return normalizeFirebaseRows(rows).filter(t=>t.dateKey>=start&&t.dateKey<=end);
@@ -3277,7 +3491,7 @@ function normalizeDigitalServerTx(t={},ppobByRef=null){
 async function loadServerPusatDigitalTxs(){
   if(!serverPusatClient)return serverPusatDigitalTxs;
   try{
-    const [txRes,ppobRes]=await Promise.all([
+    const [txRes,ppobRes,archBundle]=await Promise.all([
       serverPusatClient
         .from('transactions')
         .select('id,data')
@@ -3286,19 +3500,36 @@ async function loadServerPusatDigitalTxs(){
       serverPusatClient
         .from('ppob_transactions')
         .select('id,ref_id,price_modal,profit,date_key,status,payment_status')
-        .limit(1000)
+        .limit(1000),
+      pusatArchiveClientForKas
+        ? pusatArchiveClientForKas.fetchArchiveBundle({lockedOnly:true,tables:['transactions','ppob_transactions']}).catch(()=>null)
+        : Promise.resolve(null)
     ]);
     if(txRes.error)throw txRes.error;
     const ppobByRef=new Map();
+    const archPpob=Array.isArray(archBundle?.tables?.ppob_transactions)?archBundle.tables.ppob_transactions:[];
+    archPpob.forEach(p=>{
+      if(p?.ref_id)ppobByRef.set(String(p.ref_id),p);
+      if(p?.id)ppobByRef.set(String(p.id),p);
+    });
     if(!ppobRes.error&&Array.isArray(ppobRes.data)){
       ppobRes.data.forEach(p=>{
         if(p?.ref_id)ppobByRef.set(String(p.ref_id),p);
         if(p?.id)ppobByRef.set(String(p.id),p);
       });
     }
-    const normalized=normalizeFirebaseRows(
-      (txRes.data||[]).map(r=>({id:r.id,_docId:r.id,...((r&&r.data&&typeof r.data==='object')?r.data:{})}))
-    ).filter(isDigitalServerTx).map(t=>normalizeDigitalServerTx(t,ppobByRef)).filter(t=>t.date&&t.amount>0);
+    const archTxRaw=(Array.isArray(archBundle?.tables?.transactions)?archBundle.tables.transactions:[])
+      .map(r=>({id:r.id,_docId:r.id,...((r&&r.data&&typeof r.data==='object')?r.data:r)}))
+      .filter(isDigitalServerTx);
+    const liveTxRaw=(txRes.data||[])
+      .map(r=>({id:r.id,_docId:r.id,...((r&&r.data&&typeof r.data==='object')?r.data:{})}))
+      .filter(isDigitalServerTx);
+    const mergedRaw=window.SamsungArchive
+      ? window.SamsungArchive.mergeRows(archTxRaw,liveTxRaw,'id')
+      : liveTxRaw;
+    const normalized=normalizeFirebaseRows(mergedRaw)
+      .map(t=>normalizeDigitalServerTx(t,ppobByRef))
+      .filter(t=>t.date&&t.amount>0);
     serverPusatDigitalTxs=normalized;
     try{localStorage.setItem(DIGITAL_TXS_CACHE_KEY,JSON.stringify(normalized));}catch(e){}
   }catch(e){
@@ -3995,8 +4226,53 @@ async function requestClearAll(){
     }
   });
 }
+async function requestResetPreviousMonths(){
+  openPasswordModal(async()=>{
+    const curMk=getLocalDateString().slice(0,7);
+    const prevMk=window.SamsungArchive?window.SamsungArchive.previousMonthKey(curMk):'';
+    const twoBackMk=window.SamsungArchive&&prevMk?window.SamsungArchive.previousMonthKey(prevMk):'';
+    if(kasArchiveClient&&prevMk){
+      try{
+        showToast(`Mengecek kunci & jumlah arsip bulan lalu di Samsung...`,3000);
+        await kasArchiveClient.assertSafeBeforeFullReset([twoBackMk,prevMk].filter(Boolean));
+      }catch(gateErr){
+        alert(gateErr?.message||`Arsip bulan ${prevMk} belum dikunci di Samsung!`);
+        return;
+      }
+    }
+    const ok1=confirm(
+      `HAPUS DATA BULAN LALU SAJA (< ${curMk})\n\n` +
+      `• Hanya transaksi, zakat, audit laci, dan target gaji bulan-bulan SEBELUM ${curMk} yang dihapus dari Supabase.\n` +
+      `• Seluruh data bulan berjalan (${curMk}) di Supabase TETAP UTUH tidak disentuh!\n` +
+      `• Data bulan lalu tetap tampil otomatis dari Arsip Samsung Note 20.\n\nLanjutkan?`
+    );
+    if(!ok1)return;
+    try{
+      await clearPreviousMonthsSupabaseData(curMk);
+      await ensureKasArchiveLoaded(true);
+      await Promise.all([loadTransactions(),loadZakatHistory(),loadCashDrawerAudits(),loadSalaryTargets()]);
+      renderAllKasViews({forceReport:currentPage==='laporan'});
+      showToast(`Data bulan sebelum ${curMk} dihapus dari Supabase. Bulan aktif & arsip Samsung tetap aman!`);
+    }catch(e){
+      showToast('Gagal hapus bulan lalu: '+(e?.message||e),5500);
+    }
+  });
+}
 async function requestFullReset(){
   openPasswordModal(async()=>{
+    const curMk=getLocalDateString().slice(0,7);
+    const prevMk=window.SamsungArchive
+      ? window.SamsungArchive.previousMonthKey(curMk)
+      : '';
+    if(kasArchiveClient&&curMk){
+      try{
+        showToast(`Memeriksa kunci & jumlah arsip di Samsung...`,3000);
+        await kasArchiveClient.assertSafeBeforeFullReset([prevMk, curMk]);
+      }catch(gateErr){
+        alert(gateErr?.message||`Arsip di Samsung belum dikunci & terverifikasi. Klik Tutup Buku & Kunci Bulan dulu sebelum Hapus Full!`);
+        return;
+      }
+    }
     const totalTx=(transactions||[]).length;
     const totalCat=(expenseCategories||[]).length;
     const unpaidRec=(receivables||[]).filter(r=>r.status!=='paid').length;
@@ -4141,7 +4417,8 @@ function getGrossIncomeForRange(mode,startDate,endDate){
   const openingPred=mode==='month'
     ?(d=>String(d||'').startsWith(month))
     :(mode==='range'?(d=>d>=(startDate||'')&&d<=(endDate||'')):null);
-  const totalOpening=getOpeningBalanceTotal(openingPred);
+  const respectArchiveDedupe=(mode==='all')||(mode==='range'&&(!startDate||startDate<`${month}-01`));
+  const totalOpening=getOpeningBalanceTotal(openingPred,{respectArchiveDedupe});
   const totalIncome=incomeRows.reduce((sum,t)=>sum+Number(t.amount||0),0);
   const totalExpense=expenseRows.reduce((sum,t)=>sum+Number(t.amount||0),0);
   const totalStock=stockRows.reduce((sum,t)=>sum+Number(t.amount||0),0);
@@ -4733,7 +5010,9 @@ function render(){
   const debtSummary=getDebtSummary(dashboardRows);
   const debtBalance=debtSummary.borrowed-debtSummary.paid;
   const profit=computeEstimatedGrossProfit(totalInWithFirebase).totalProfit;
-  const saldoAwalTableTotal=getOpeningBalanceTotal(null);
+  const saldoAwalTableTotal=getOpeningBalanceTotal(null,{respectArchiveDedupe:true});
+  const saldoAwalRawTotal=getOpeningBalanceTotal(null,{respectArchiveDedupe:false});
+  const saldoAwalSkipped=Math.max(0,saldoAwalRawTotal-saldoAwalTableTotal);
   const saldoAwalGrand=saldoAwalIn+saldoAwalTableTotal;
   const net=totalInWithFirebase+piutangIn+goldSellIn+saldoAwalGrand-totalOut-totalStockOut+debtBalance;
   $('totalIncome').innerText=formatRupiah(totalInWithFirebase);
@@ -4744,6 +5023,7 @@ function render(){
   const saHero=$('saldoAwalHeroNote');
   if(saHero){
     if(saldoAwalGrand>0){saHero.style.display='block';saHero.innerText=`Termasuk Saldo Awal +${formatRupiah(saldoAwalGrand)} (tabel khusus, kebal reset · tap kelola)`;}
+    else if(saldoAwalSkipped>0){saHero.style.display='block';saHero.innerText=`Saldo Awal +${formatRupiah(saldoAwalSkipped)} otomatis digabung ke Arsip Samsung (anti double-count)`;}
     else{saHero.style.display='none';saHero.innerText='';}
   }
   // Card Sisa Operasional bawah disamakan dengan Ringkasan Laba.
@@ -4892,6 +5172,13 @@ function normalizeCategoryForBackup(c,i){
     updated_at:(c&&c.updated_at)||new Date().toISOString()
   };
 }
+function stripSamsungArchiveMeta(list){
+  return (list||[]).map(item=>{
+    if(!item||typeof item!=='object')return item;
+    const {_fromSamsungArchive,...clean}=item;
+    return clean;
+  });
+}
 function getBackupPayload(){
   return {
     app:'alfajri-finance',
@@ -4899,17 +5186,17 @@ function getBackupPayload(){
     includeServerLock:true,
     exportedAt:getWibDateTimeString?getWibDateTimeString():new Date().toISOString(),
     owner_id:OWNER_ID,
-    transactions:(transactions||[]),
-    zakatHistory:getZakatHistory?getZakatHistory():(zakatHistory||[]),
+    transactions:stripSamsungArchiveMeta(transactions||[]),
+    zakatHistory:stripSamsungArchiveMeta(getZakatHistory?getZakatHistory():(zakatHistory||[])),
     emergencyFundHistory:getEmergencyFundHistory?getEmergencyFundHistory():(emergencyFundHistory||[]),
     emergencyFundEntries:(emergencyFundHistory||[]),
     goldPurchases:(goldPurchases||[]),
     openingBalances:getOpeningBalances(),
     autoDebitSettings:autoDebitSettings?{enabled:!!autoDebitSettings.enabled,amount:Number(autoDebitSettings.amount||0),last_run_date:autoDebitSettings.last_run_date||null}:null,
-    cashDrawerAudits:(cashDrawerAudits||[]).map(normalizeCashDrawerAudit),
+    cashDrawerAudits:stripSamsungArchiveMeta((cashDrawerAudits||[]).map(normalizeCashDrawerAudit)),
     expenseCategories:(expenseCategories||[]).map(normalizeCategoryForBackup).filter(c=>c.name),
     receivables:Array.isArray(receivables)?receivables:[],
-    salaryTargets:Array.isArray(salaryTargets)?salaryTargets:[]
+    salaryTargets:stripSamsungArchiveMeta(Array.isArray(salaryTargets)?salaryTargets:[])
   };
 }
 let pendingXlsxRestorePayload = null;
@@ -6319,11 +6606,29 @@ function cashDrawerAuditDbRow(row={}){
   };
 }
 async function loadCashDrawerAudits(){
-  if(!supabaseClient){cashDrawerAudits=[];cashDrawerTableReady=false;return cashDrawerAudits}
+  await ensureKasArchiveLoaded(false).catch(()=>{});
+  const archivedAudits=(kasArchiveBundleCache?.tables?.cash_drawer_audits||[]).map(normalizeCashDrawerAudit);
+  if(!supabaseClient){
+    cashDrawerAudits=archivedAudits;
+    cashDrawerTableReady=false;
+    return cashDrawerAudits;
+  }
   const {data,error}=await supabaseClient.from(CASH_DRAWER_TABLE).select('*').eq('owner_id',OWNER_ID).order('date_key',{ascending:false}).order('created_at',{ascending:false}).limit(300);
-  if(error){cashDrawerAudits=[];cashDrawerTableReady=false;throw error}
+  if(error){
+    if(archivedAudits.length){
+      cashDrawerAudits=archivedAudits;
+      cashDrawerTableReady=true;
+      return cashDrawerAudits;
+    }
+    cashDrawerAudits=[];
+    cashDrawerTableReady=false;
+    throw error;
+  }
   cashDrawerTableReady=true;
-  cashDrawerAudits=(data||[]).map(normalizeCashDrawerAudit);
+  const liveAudits=(data||[]).map(normalizeCashDrawerAudit);
+  cashDrawerAudits=window.SamsungArchive
+    ? window.SamsungArchive.mergeRows(archivedAudits,liveAudits,'id',{markArchivedOnly:true})
+    : liveAudits;
   return cashDrawerAudits;
 }
 async function insertCashDrawerAudit(row){
@@ -8535,6 +8840,8 @@ async function initApp(){
     if(sb){sb.style.background='#e0f2fe';sb.style.color='#0369a1';}
     updateKasRealtimeBadge('syncing');
     if(!firebaseDb)initFirebase();
+    await ensureKasArchiveLoaded(false).catch(()=>{});
+    updateSamsungKasArchiveCard();
     // Tunggu Supabase + Server Pusat keduanya siap sebelum render pertama
     const SERVER_TIMEOUT=4000; // max tunggu 4 detik
     await loadTransactions();

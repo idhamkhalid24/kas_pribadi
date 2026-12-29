@@ -1466,6 +1466,27 @@
         </div>
       </div>
 
+      <div class="card" style="margin-bottom:10px;border-color:#0284c7;background:#f0f9ff" id="samsungKasArchiveCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px">
+          <div>
+            <b style="color:#0369a1;font-size:14.3px;font-weight:800">📱 Arsip Samsung Note 20 (kas_pribadi.db)</b>
+            <div id="samsungKasStatusDesc" class="small" style="margin-top:3px;color:#0c4a6e">Memeriksa koneksi ke server Samsung Note 20...</div>
+          </div>
+          <span id="samsungKasStatusPill" class="pill" style="background:#e0f2fe;color:#0369a1">Sinkron...</span>
+        </div>
+        <div class="row" style="margin-bottom:8px;align-items:center">
+          <input type="month" id="samsungKasCloseMonth" style="flex:1;min-width:140px">
+          <button class="btn secondary" type="button" style="width:auto;padding:9px 12px" onclick="refreshSamsungKasArchiveNow()">Sync</button>
+        </div>
+        <div class="grid2" style="margin-bottom:6px">
+          <button class="btn" type="button" style="background:#0284c7" onclick="lockKasMonthToSamsung()">🔒 Tutup Buku &amp; Kunci Bulan</button>
+          <button class="btn secondary" type="button" style="color:#b45309;border-color:#f59e0b" onclick="unlockKasMonthInSamsung()">🔓 Unlock Darurat (PIN)</button>
+        </div>
+        <button class="btn" type="button" style="background:#ea580c;margin-bottom:6px" onclick="requestResetPreviousMonths()">🧹 Hapus Bulan Lalu di Supabase (Sisakan Bulan Aktif)</button>
+        <button class="btn secondary" type="button" style="margin-bottom:6px;color:#0369a1;border-color:#0284c7" onclick="openSamsungDashboardFromKas()">🌐 Buka Dashboard Samsung (WiFi &amp; 4G/5G)</button>
+        <div class="small" style="color:#0369a1;font-weight:600">Bulan yang sudah dikunci tetap utuh walau Supabase di-reset bulanan dan otomatis digabung tanpa dobel dengan Saldo Awal.</div>
+      </div>
+
       <div class="card danger-card" style="margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
           <div>
@@ -1675,6 +1696,7 @@
     <button id="nav-firebase" onclick="goPage('firebase')">🌐 Server</button>
   </nav>
 
-<script src="assets/js/app.js?v=realtime-sync-20261228"></script>
+<script src="assets/js/samsung_archive.js?v=20261229_01"></script>
+<script src="assets/js/app.js?v=samsung-archive-20261229_01"></script>
 </body>
 </html>
